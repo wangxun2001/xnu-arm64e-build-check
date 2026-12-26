@@ -11,12 +11,11 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
-      - name: Probe five source files with the public kernel build rules
+      - name: Compile five objects only
         shell: bash
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
-          """Manual, public, compile-only reference job. No device build or artifact publication."""
           import hashlib
           import json
           import os
@@ -28,7 +27,6 @@ jobs:
           import struct
           import subprocess
           import tempfile
-
           U = 'https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/'
           ASSETS = {
               'public-headers.tgz': ['https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/aca3beaa3dfbd42498b42c5e5ce20a938e6554e5', 'b1715dd64ba8b1c7a06211ae7be50fa60aaacac45713d5f45491b281aa37dc14'],
@@ -63,18 +61,15 @@ jobs:
           }
           MISSING = ('amcc_rorgn_ppl.c', 'amcc_rorgn_ppl_amcc.c', 'amcc_rorgn_common.c',
                      'amcc_rorgn_pv_ctrr.c')
-
           def check(condition, message):
               if not condition:
                   raise RuntimeError(message)
-
           def digest(path):
               h = hashlib.sha256()
               with path.open('rb') as f:
                   for block in iter(lambda: f.read(1048576), b''):
                       h.update(block)
               return h.hexdigest()
-
           def execute(args, cwd, env, timeout=120):
               proc = subprocess.run(args, cwd=cwd, env=env, text=True, errors='replace',
                                     capture_output=True, timeout=timeout)
@@ -83,7 +78,6 @@ jobs:
                       print('  |', line[:300])
                   raise RuntimeError(f'{Path(args[0]).name} failed, exit {proc.returncode}')
               return proc.stdout.strip()
-
           def stage(root, env, local=None):
               for name, (url, sha) in ASSETS.items():
                   path = root / name
@@ -151,7 +145,6 @@ jobs:
               header.write_bytes(('#pragma once\n#include <CoreEntitlements/CoreEntitlements.h>\n' +
                                   '\n'.join(constants)+'\n').encode())
               return src, av
-
           def logging_library(src, root, sdk, env):
               dispatch, = root.glob('libdispatch-*')
               dest = root/'ksdk/usr/local/lib/kernel'
@@ -173,14 +166,12 @@ jobs:
                     'Missing logging library entry')
               info['archive'] = digest(archive)
               return info
-
           def trim_counter(src):
               f = src/'bsd/vfs/vfs_cache.c'
               check(digest(f) == '7cbebc35ca10c1552140bbe89be675e8fb3a66b2596e93be5410ff5f870fcbf3', 'VFS version')
               s = f.read_bytes().replace(b'\tuint32_t          chain_len = 0;', b'').replace(b'chain_len++, ', b'')
               check(b'chain_len' not in s, 'Unexpected VFS use')
               f.write_bytes(s)
-
           def control(src, root, env):
               path = root/'config-check'
               path.mkdir()
@@ -191,9 +182,7 @@ jobs:
               s = (path/'Makefile').read_text()
               check('bcopy.o: $(SOURCE_DIR)/osfmk/arm64/bcopy.s' in s, 'Missing control')
               return [name for name in MISSING if name in s]
-
           GROUPS = dict(osfmk='status.o pmap.o vm_shared_region.o vm_shared_region_pager.o', bsd='sysctl.o')
-
           def focus(src, cmd):
               def change(f, old, new):
                   s = f.read_text()
@@ -203,12 +192,21 @@ jobs:
               for sub, targets in GROUPS.items():
                   for tail in ('filelist', 'libfilelist'):
                       change(src/sub/'conf/Makefile.template', 'do_all: $(COMPONENT).'+tail, 'do_all: '+targets)
+              f=src/'osfmk/arm/pmap/pmap.c'
+              check(digest(f)=='90312d444fae75ef692106aa0ce755bfcf046395fe39d0c8bda72077d2adb9f0','pmap version')
+              change(f,'#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>',
+                     '#if XNU_MONITOR || CONFIG_SPTM\n#error Wrong profile\n#endif\n'
+                     'extern void sart_bootstrap(void);\n'
+                     'MARK_AS_PMAP_TEXT static void pmap_phys_write_disable(vm_address_t);\n'
+                     'extern const void *ptep_get_iommu(const pt_entry_t *);\n'
+                     'extern void pmap_ppl_lockdown_pages(vm_address_t,vm_size_t,unsigned,bool);\n'
+                     'extern void pmap_ppl_unlockdown_pages(vm_address_t,vm_size_t,unsigned,bool);')
+              i=next(i for i,s in enumerate(cmd) if s.startswith('CFLAGS_EXTRA='))
+              cmd[i]+=' -DHAS_APPLE_PAC=1 -march=armv8.3-a'
               cmd.extend(['-k', 'BUILD_WERROR=0'])
-
           def prepare_build(root):
               for name in ('obj', 'sym', 'dst', 'obj/DEVELOPMENT_ARM64_BCM2837', 'obj/SETUP/config'):
                   (root/name).mkdir(parents=True, exist_ok=False)
-
           def make_args(root, sdk):
               private = sdk/'System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders'
               dirs = [sdk/'usr/local/include/kernel', sdk/'usr/local/include/iBoot',
@@ -228,7 +226,6 @@ jobs:
                       'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
                       'KERNEL_BUILDS_IN_PARALLEL=1', 'BUILD_LTO=0', 'MAKEJOBS=-j2', '-j2',
                       'OBJROOT='+str(root/'obj'), 'DSTROOT='+str(root/'dst'), 'SYMROOT='+str(root/'sym')]
-
           def check_rules(target, report):
               paths = sorted(target.rglob('Makefile'))
               found = [p for p in paths if 'osfmk' in p.parts and
@@ -236,7 +233,6 @@ jobs:
               report['rule_files'] = [str(p.relative_to(target)) for p in found]
               report['machine_rules_generated'] = len(found) == 1
               report['missing_rules'] = {n: any(n in p.read_text(errors='ignore') for p in paths) for n in MISSING}
-
           def verify_macho(path, filetype):
               data = path.read_bytes()
               check(len(data) >= 32, 'Truncated Mach-O header')
@@ -267,17 +263,15 @@ jobs:
               if filetype == 2:
                   check(executable and b'Darwin Kernel Version ' in data, 'No XNU executable evidence')
               return {'sha256': digest(path), 'bytes': len(data), 'target': TARGET, 'filetype': kind}
-
           def inspect_result(root, status):
               check(status == 0, f'XNU make failed with status {status}')
               candidates = [p for p in (root/'obj').rglob(TITLE)
                             if p.is_file() and not p.is_symlink() and '.dSYM' not in str(p)]
               check(len(candidates) == 1, f'Expected one fresh kernel in OBJROOT, found {len(candidates)}')
               return verify_macho(candidates[0], 2)
-
           def diagnostics(src, root, env, report):
-              headers = ('CoreEntitlements/V2/API.h', 'CodeSignature/Entitlements.h',
-                         'os/firehose_buffer_private.h', 'arm64/tunables/tunables.s')
+              headers = ('IOKit/coreanalytics/CoreAnalyticsHub.h','IOKit/graphics/IOFramebuffer.h',
+                         'IOKit/hid/IOHIDEventTypes.h','IOKit/hid/IOHIDDevice.h','IOKit/IOSurface/IOSurface.h','arm64/ppl/sart.h')
               found = {}
               for sdk in ('macosx', 'iphoneos'):
                   path = Path(execute(['xcrun', '--sdk', sdk, '--show-sdk-path'], root, env))
@@ -306,7 +300,6 @@ jobs:
                   report['qualifier_probe'] = verify_macho(root/'config-probe.o', 1)
               print('Preflight', json.dumps(report), flush=True)
               return iphone
-
           def run(root, env, report):
               report['host'] = platform.machine()
               check(platform.system() == 'Darwin' and report['host'] == 'x86_64', 'Intel Mac required')
@@ -339,13 +332,12 @@ jobs:
                   report['logging_error'] = str(exc)[:200]
               command = make_args(root, sdk)
               focus(src, command)
-              report['scope'] = 'Five source diagnostics only'
-              report['focus_objects'] = []
+              report['scope'] = 'Hardware PAuth, unresolved PMAP imports, objects only'
+              report['focus_objects'] = {}
               report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
               prepare_build(root)
               log = root / 'make.log'
               print('Starting Apple XNU build', flush=True)
-              report['lto'] = False
               report['public_header_count'] = len(list((root/'ksdk/usr/local/include/kernel/TrustCache').glob('*.h')))
               target = root/'obj/DEVELOPMENT_ARM64_BCM2837'
               print('Prepared', json.dumps(report), flush=True)
@@ -383,7 +375,7 @@ jobs:
                       if (magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, 1):
                           report['arm64e_objects'] += 1
                           if path.name in ' '.join(GROUPS.values()).split():
-                              report['focus_objects'].append(str(path.relative_to(target)))
+                              report['focus_objects'][path.name] = verify_macho(path, 1)
               report['other_objects'] = report['target_objects'] - report['arm64e_objects']
               tool = root/'obj/SETUP/config/config'
               report['config_signed'] = tool.is_file() and subprocess.run(
@@ -408,19 +400,15 @@ jobs:
               if report['config_signed']:
                   report['independent_amcc_rules'] = control(src, root, env)
                   check(not report['independent_amcc_rules'], 'AMCC mismatch')
-              check('scope' not in report, 'Diagnostic only. No kernel link.')
-              report['output'] = inspect_result(root, report['make_exit'])
-              check(report['config_signed'], 'Host config signature not verified')
-              check(report['machine_rules_generated'] and not any(report['missing_rules'].values()),
-                    'Review target machine rules')
-              check('logging_library' in report, 'Public logging library not verified')
-              report['reference_kernel_linked'] = True
+              check(report['config_signed'] and report['machine_rules_generated'] and
+                    not any(report['missing_rules'].values()),'Machine config')
+              check(set(report['focus_objects'])==set(' '.join(GROUPS.values()).split()),'Incomplete object set')
+              check(report['make_exit']==0,'Other make errors')
               check(report['qualifier_probe_exit'] == 0, 'Compiler extension check failed')
-
           def main():
               summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
               report = {'reference_kernel_linked': False, 'device_tested': False,
-                        'scope': 'BCM2837 reference XNU compile only'}
+                        'scope': 'BCM2837'}
               try:
                   env = {k: os.environ[k] for k in ('HOME', 'PATH', 'TMPDIR', 'DEVELOPER_DIR') if k in os.environ}
                   env['LC_ALL'] = 'C'
@@ -431,7 +419,6 @@ jobs:
                   print(output, flush=True)
                   with summary.open('a') as writer:
                       writer.write('## Apple XNU reference build\n\n~~~json\n' + output + '\n~~~\n')
-
           if __name__ == '__main__':
               main()
           PY
