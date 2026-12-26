@@ -8,7 +8,7 @@ concurrency:
 jobs:
   compile:
     if: github.event_name == 'workflow_dispatch' && github.event.repository.visibility == 'public' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: xcode-27
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - name: Verify public inputs and compile the reference kernel
@@ -128,7 +128,7 @@ jobs:
                       'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',
                       'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=DEVELOPMENT',
                       'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
-                      'KERNEL_BUILDS_IN_PARALLEL=1', 'MAKEJOBS=-j2', '-j2',
+                      'KERNEL_BUILDS_IN_PARALLEL=1', 'MAKEJOBS=-j2', '-j2', '-k',
                       'OBJROOT='+str(root/'obj'), 'DSTROOT='+str(root/'dst'), 'SYMROOT='+str(root/'sym')]
 
           def verify_macho(path, filetype):
@@ -201,15 +201,17 @@ jobs:
               print('Preflight', json.dumps(report), flush=True)
 
           def run(root, env, report):
-              check(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Apple Silicon required')
+              # Cross-compile on the standard Intel pool. Keep the arm64e iOS 27 target.
+              report['host'] = platform.machine()
+              check(platform.system() == 'Darwin' and report['host'] == 'x86_64', 'Intel Mac required')
               report['free_gib'] = shutil.disk_usage(root).free // (1 << 30)
               report['macos'] = execute(['sw_vers', '-productVersion'], root, env)
               report['xcode'] = execute(['xcodebuild', '-version'], root, env)
-              check(report['xcode'].startswith('Xcode 27.'), 'Xcode 27 required')
+              check(report['xcode'].startswith('Xcode 26.6'), 'Xcode 26.6 required')
               for sdk in ('macosx', 'iphoneos'):
                   version = execute(['xcrun', '--sdk', sdk, '--show-sdk-version'], root, env)
                   report[sdk] = version
-                  check(version.split('.')[0] == '27', 'Unmatched SDK: ' + sdk)
+                  check(version.split('.')[0] == '26', 'Unmatched SDK: ' + sdk)
               report['kdk_count'] = len(list(Path('/Library/Developer/KDKs').glob('*.kdk')))
               report['tools'] = {n: bool(shutil.which(n, path=env['PATH'])) for n in
                                  ('codesign', 'xcrun', 'make', 'bison', 'flex', 'unifdef', 'tcsh', 'perl')}
@@ -232,7 +234,10 @@ jobs:
                   build = subprocess.run(make_args(root), cwd=src, env=env, stdout=writer,
                                          stderr=subprocess.STDOUT, timeout=2100)
               report['make_exit'] = build.returncode
-              report['objects'] = sum(1 for p in (root/'obj').rglob('*') if p.suffix in ('.o', '.cpo'))
+              target = root/'obj/DEVELOPMENT_ARM64_BCM2837'
+              report['target_objects'] = sum(1 for p in target.rglob('*') if p.suffix in ('.o', '.cpo'))
+              report['missing_rules'] = {n: any(n in p.read_text(errors='ignore') for p in
+                                         target.rglob('Makefile')) for n in MISSING}
               tool = root/'obj/SETUP/config/config'
               report['config_signed'] = tool.is_file() and subprocess.run(
                   ['codesign', '--verify', '--strict', tool], cwd=root, env=env, capture_output=True).returncode == 0
@@ -240,10 +245,10 @@ jobs:
                   from collections import deque
                   tail, errors = deque(maxlen=12), []
                   for line in reader:
-                      line = line.rstrip().replace(str(root), '<build>')[:450]
-                      tail.append(line)
+                      line = line.rstrip().replace(str(root), '<build>')
+                      tail.append(line[-450:])
                       if len(errors) < 35 and re.search(r'error:|No rule to make|not found|No such file|Undefined symbols|\*\*\*', line, re.I):
-                          errors.append(line)
+                          errors.append(line[-450:])
                   for line in errors + list(tail):
                       print('  |', line)
               report['output'] = inspect_result(root, build.returncode)
