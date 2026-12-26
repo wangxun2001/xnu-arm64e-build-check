@@ -11,7 +11,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
-      - name: Compile and partially link seven objects only
+      - name: Seven objects and partial link only
         shell: bash
         run: |
           set -euo pipefail
@@ -193,7 +193,7 @@ jobs:
             for sub, targets in GROUPS.items():
               for tail in ('filelist', 'libfilelist'):
                 change(src/sub/'conf/Makefile.template', 'do_all: $(COMPONENT).'+tail, 'do_all: '+targets)
-            for t in ('do_build_kernel','do_build_kernel_dSYM'):
+            for t in ('do_build_kernel','do_build_kernel_dSYM','do_build_compile_commands_json'):
               change(src/'makedefs/MakeInc.kernel','do_build_all:: '+t+'\n',
                      'ifneq ($(FOCUS),1)\ndo_build_all:: '+t+'\nendif\n')
             cmd.append('FOCUS=1')
@@ -347,7 +347,7 @@ jobs:
               report['logging_error'] = str(exc)[:200]
             command = make_args(root, sdk)
             focus(src, command)
-            report['scope'] = 'Hardware PAuth, unresolved PMAP imports, objects only'
+            report['scope']='HW PAuth, unresolved PMAP imports'
             report['focus_objects'] = {}
             report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
             prepare_build(root)
