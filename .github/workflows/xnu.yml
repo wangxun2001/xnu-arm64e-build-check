@@ -11,7 +11,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
-      - name: Verify public inputs and compile the reference kernel
+      - name: Probe five source files with the public kernel build rules
         shell: bash
         run: |
           set -euo pipefail
@@ -85,7 +85,6 @@ jobs:
               return proc.stdout.strip()
 
           def stage(root, env, local=None):
-              # All downloads have a fixed public path and a byte-level pin. Verify before use.
               for name, (url, sha) in ASSETS.items():
                   path = root / name
                   if local is None:
@@ -118,7 +117,6 @@ jobs:
               machine = src/'osfmk/conf/files.arm64'
               check(digest(machine) == '594d3407f2e5769123965c1c88d4e3380c08de306ea01616b2cabacc28e38de4',
                     'Machine options changed')
-              # XNU config compares the option emitted by MASTER, not its feature alias.
               machine.write_bytes(machine.read_bytes().replace(b' apple_amcc\n', b' config_apple_amcc\n'))
               platform_src, = root.glob('libplatform-*')
               dispatch, = root.glob('libdispatch-*')
@@ -126,7 +124,6 @@ jobs:
               for d in ('include', 'private'):
                   shutil.copytree(platform_src/d, inc, dirs_exist_ok=True)
               (inc/'kernel/os').mkdir(parents=True)
-              # Use only the five unmodified public interface headers from a separate XNU tree.
               tc = 'xnu-aca3beaa3dfbd42498b42c5e5ce20a938e6554e5/EXTERNAL_HEADERS/TrustCache'
               execute(['tar', '-xzf', root/'public-headers.tgz', tc], root, env)
               headers = sorted((root/tc).glob('*.h'))
@@ -142,7 +139,6 @@ jobs:
                   check(p.returncode in (0, 1), 'Header generation: '+h.name)
                   (inc/'os'/h.name).write_bytes(p.stdout)
               shutil.copyfile(inc/'os/firehose_buffer_private.h', inc/'kernel/os/firehose_buffer_private.h')
-              # Provide declarations for opaque pointer types and constant names only.
               types = root/'public-entitlements-v2-header.patch'
               execute(['git', 'apply', '--check', types], root, env)
               execute(['git', 'apply', types], root, env)
@@ -186,7 +182,6 @@ jobs:
               f.write_bytes(s)
 
           def control(src, root, env):
-              # Independent of normal make progress. Never mix these files into the build.
               path = root/'config-check'
               path.mkdir()
               conf = src/'osfmk/conf'
@@ -197,14 +192,24 @@ jobs:
               check('bcopy.o: $(SOURCE_DIR)/osfmk/arm64/bcopy.s' in s, 'Missing control')
               return [name for name in MISSING if name in s]
 
+          GROUPS = dict(osfmk='status.o pmap.o vm_shared_region.o vm_shared_region_pager.o', bsd='sysctl.o')
+
+          def focus(src, cmd):
+              def change(f, old, new):
+                  s = f.read_text()
+                  check(s.count(old)==1, 'focus version')
+                  with f.open('w') as out: out.write(s.replace(old, new))
+              change(src/'Makefile', 'COMP_SUBDIRS_ARM64 = $(ALL_SUBDIRS)', 'COMP_SUBDIRS_ARM64 = bsd osfmk')
+              for sub, targets in GROUPS.items():
+                  for tail in ('filelist', 'libfilelist'):
+                      change(src/sub/'conf/Makefile.template', 'do_all: $(COMPONENT).'+tail, 'do_all: '+targets)
+              cmd.extend(['-k', 'BUILD_WERROR=0'])
+
           def prepare_build(root):
-              # Recursive GNU make changes directory before it reads the subordinate makefiles.
               for name in ('obj', 'sym', 'dst', 'obj/DEVELOPMENT_ARM64_BCM2837', 'obj/SETUP/config'):
                   (root/name).mkdir(parents=True, exist_ok=False)
 
           def make_args(root, sdk):
-              # The public SDK lacks some optional search paths in MakeInc.def.
-              # Use public exports in a separate prefix. Preserve all other existing SDK paths.
               private = sdk/'System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders'
               dirs = [sdk/'usr/local/include/kernel', sdk/'usr/local/include/iBoot',
                       private/'AppleFeatures', private/'platform']
@@ -233,7 +238,6 @@ jobs:
               report['missing_rules'] = {n: any(n in p.read_text(errors='ignore') for p in paths) for n in MISSING}
 
           def verify_macho(path, filetype):
-              # Only a thin, linked, target-matching executable can count as a linked kernel.
               data = path.read_bytes()
               check(len(data) >= 32, 'Truncated Mach-O header')
               magic, cpu, sub, kind, count, size, flags, _ = struct.unpack_from('<8I', data)
@@ -272,7 +276,6 @@ jobs:
               return verify_macho(candidates[0], 2)
 
           def diagnostics(src, root, env, report):
-              # Count exact blocker paths in public inputs and in installed SDKs. Presence alone is not success.
               headers = ('CoreEntitlements/V2/API.h', 'CodeSignature/Entitlements.h',
                          'os/firehose_buffer_private.h', 'arm64/tunables/tunables.s')
               found = {}
@@ -305,7 +308,6 @@ jobs:
               return iphone
 
           def run(root, env, report):
-              # Cross-compile on the standard Intel pool. Keep the arm64e iOS 27 target.
               report['host'] = platform.machine()
               check(platform.system() == 'Darwin' and report['host'] == 'x86_64', 'Intel Mac required')
               report['free_gib'] = shutil.disk_usage(root).free // (1 << 30)
@@ -335,8 +337,10 @@ jobs:
                   report['logging_library'] = logging_library(src, root, sdk, env)
               except (RuntimeError, subprocess.SubprocessError) as exc:
                   report['logging_error'] = str(exc)[:200]
-              trim_counter(src)
               command = make_args(root, sdk)
+              focus(src, command)
+              report['scope'] = 'Five source diagnostics only'
+              report['focus_objects'] = []
               report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
               prepare_build(root)
               log = root / 'make.log'
@@ -378,6 +382,8 @@ jobs:
                       magic, cpu, sub, kind = struct.unpack('<4I', h)
                       if (magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, 1):
                           report['arm64e_objects'] += 1
+                          if path.name in ' '.join(GROUPS.values()).split():
+                              report['focus_objects'].append(str(path.relative_to(target)))
               report['other_objects'] = report['target_objects'] - report['arm64e_objects']
               tool = root/'obj/SETUP/config/config'
               report['config_signed'] = tool.is_file() and subprocess.run(
@@ -402,6 +408,7 @@ jobs:
               if report['config_signed']:
                   report['independent_amcc_rules'] = control(src, root, env)
                   check(not report['independent_amcc_rules'], 'AMCC mismatch')
+              check('scope' not in report, 'Diagnostic only. No kernel link.')
               report['output'] = inspect_result(root, report['make_exit'])
               check(report['config_signed'], 'Host config signature not verified')
               check(report['machine_rules_generated'] and not any(report['missing_rules'].values()),
