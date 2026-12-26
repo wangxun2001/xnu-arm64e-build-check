@@ -122,9 +122,17 @@ jobs:
               for name in ('obj', 'sym', 'dst', 'obj/DEVELOPMENT_ARM64_BCM2837', 'obj/SETUP/config'):
                   (root/name).mkdir(parents=True, exist_ok=False)
 
-          def make_args(root):
+          def make_args(root, sdk):
+              # The public SDK lacks some optional search paths in MakeInc.def.
+              # Keep all existing ones. Do not create directories, supply headers or relax warnings.
+              private = sdk/'System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders'
+              dirs = [sdk/'usr/local/include/kernel', sdk/'usr/local/include/iBoot',
+                      private/'AppleFeatures', private/'platform']
+              def flags(paths):
+                  return ' '.join('-I'+str(p) for p in paths if p.is_dir())
               return ['make', 'build', 'SDKROOT=iphoneos', 'HOST_SDKROOT=macosx',
                       'SDKVERSION=27.0', 'PLATFORM_FOR_CONFIG=MacOSX', 'ARCH_CONFIGS=ARM64',
+                      'INCFLAGS_SDK='+flags(dirs[:3]), 'INCFLAGS_PLATFORM='+flags(dirs[3:]),
                       'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',
                       'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=DEVELOPMENT',
                       'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
@@ -177,6 +185,8 @@ jobs:
               found = {}
               for sdk in ('macosx', 'iphoneos'):
                   path = Path(execute(['xcrun', '--sdk', sdk, '--show-sdk-path'], root, env))
+                  if sdk == 'iphoneos':
+                      iphone = path
                   roots = [path/'usr/local/include/kernel', path/'usr/include',
                            path/'System/Library/Frameworks/Kernel.framework/Headers',
                            path/'System/Library/Frameworks/Kernel.framework/PrivateHeaders']
@@ -199,6 +209,7 @@ jobs:
               else:
                   report['qualifier_probe'] = verify_macho(root/'config-probe.o', 1)
               print('Preflight', json.dumps(report), flush=True)
+              return iphone
 
           def run(root, env, report):
               # Cross-compile on the standard Intel pool. Keep the arm64e iOS 27 target.
@@ -226,16 +237,27 @@ jobs:
               execute(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', TARGET, '-ffreestanding',
                        '-c', probe, '-o', root/'sample.o'], root, env)
               report['compiler_probe'] = verify_macho(root/'sample.o', 1)
-              diagnostics(src, root, env, report)
+              sdk = diagnostics(src, root, env, report)
+              command = make_args(root, sdk)
+              report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
               prepare_build(root)
               log = root / 'make.log'
               print('Starting Apple XNU build', flush=True)
               with log.open('w') as writer:
-                  build = subprocess.run(make_args(root), cwd=src, env=env, stdout=writer,
+                  build = subprocess.run(command, cwd=src, env=env, stdout=writer,
                                          stderr=subprocess.STDOUT, timeout=2100)
               report['make_exit'] = build.returncode
               target = root/'obj/DEVELOPMENT_ARM64_BCM2837'
-              report['target_objects'] = sum(1 for p in target.rglob('*') if p.suffix in ('.o', '.cpo'))
+              objects = [p for p in target.rglob('*') if p.suffix in ('.o', '.cpo') and p.is_file()]
+              report['target_objects'] = len(objects)
+              report['arm64e_objects'] = 0
+              for path in objects:
+                  with path.open('rb') as f:
+                      h = f.read(16)
+                  if len(h) == 16:
+                      magic, cpu, sub, kind = struct.unpack('<4I', h)
+                      if (magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, 1):
+                          report['arm64e_objects'] += 1
               report['missing_rules'] = {n: any(n in p.read_text(errors='ignore') for p in
                                          target.rglob('Makefile')) for n in MISSING}
               tool = root/'obj/SETUP/config/config'
@@ -243,13 +265,16 @@ jobs:
                   ['codesign', '--verify', '--strict', tool], cwd=root, env=env, capture_output=True).returncode == 0
               with log.open(errors='replace') as reader:
                   from collections import deque
-                  tail, errors = deque(maxlen=12), []
+                  tail, errors = deque(maxlen=10), {}
                   for line in reader:
                       line = line.rstrip().replace(str(root), '<build>')
                       tail.append(line[-450:])
-                      if len(errors) < 35 and re.search(r'error:|No rule to make|not found|No such file|Undefined symbols|\*\*\*', line, re.I):
-                          errors.append(line[-450:])
-                  for line in errors + list(tail):
+                      hit = re.search(r'error:|No rule to make|not found|No such file|Undefined symbols', line, re.I)
+                      if hit:
+                          errors.setdefault(line[hit.start():][:200], line[-450:])
+                  report['unique_diagnostics'] = len(errors)
+                  report['missing_sources_in_errors'] = [n for n in MISSING if any(n in e for e in errors)]
+                  for line in list(errors.values())[:60] + list(tail):
                       print('  |', line)
               report['output'] = inspect_result(root, build.returncode)
               check(report['config_signed'], 'Host config signature not verified')
