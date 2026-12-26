@@ -29,6 +29,10 @@ jobs:
           import tempfile
 
           ASSETS = {
+              "public-headers.tgz": [
+                  "https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/aca3beaa3dfbd42498b42c5e5ce20a938e6554e5",
+                  "b1715dd64ba8b1c7a06211ae7be50fa60aaacac45713d5f45491b281aa37dc14"
+              ],
               "xnu.tgz": [
                   "https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/ac9718fb1af618d5ce8678d0dc6e8a58f252216f",
                   "577f4a220304296332e28c802779e7b5e6a27a46812315aacf61c0269a03e12a"
@@ -171,6 +175,15 @@ jobs:
               for d in ('include', 'private'):
                   shutil.copytree(platform_src/d, inc, dirs_exist_ok=True)
               (inc/'kernel/os').mkdir(parents=True)
+              # Use only the five unmodified public interface headers from a separate XNU tree.
+              tc = 'xnu-aca3beaa3dfbd42498b42c5e5ce20a938e6554e5/EXTERNAL_HEADERS/TrustCache'
+              execute(['tar', '-xzf', root/'public-headers.tgz', tc], root, env)
+              headers = sorted((root/tc).glob('*.h'))
+              check([f.name for f in headers] == ['API.h', 'RawTypes.h', 'Return.h', 'Types.h', 'TypesConfig.h'],
+                    'Different TrustCache interfaces')
+              (inc/'kernel/TrustCache').mkdir()
+              for h in headers:
+                  shutil.copyfile(h, inc/'kernel/TrustCache'/h.name)
               for h in (dispatch/'os').glob('*.h'):
                   p = subprocess.run(['unifdef', '-DKERNEL=1', '-DOS_FIREHOSE_SPI=1',
                                       '-DOS_VOUCHER_ACTIVITY_SPI_TYPES=1', '-UOS_VOUCHER_ACTIVITY_SPI', h],
@@ -238,8 +251,16 @@ jobs:
                       'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',
                       'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=DEVELOPMENT',
                       'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
-                      'KERNEL_BUILDS_IN_PARALLEL=1', 'MAKEJOBS=-j2', '-j2', '-k',
+                      'KERNEL_BUILDS_IN_PARALLEL=1', 'BUILD_LTO=0', 'MAKEJOBS=-j4', '-j4', '-k',
                       'OBJROOT='+str(root/'obj'), 'DSTROOT='+str(root/'dst'), 'SYMROOT='+str(root/'sym')]
+
+          def check_rules(target, report):
+              paths = sorted(target.rglob('Makefile'))
+              found = [p for p in paths if 'osfmk' in p.parts and
+                       'bcopy.o: $(SOURCE_DIR)/osfmk/arm64/bcopy.s' in p.read_text(errors='ignore')]
+              report['rule_files'] = [str(p.relative_to(target)) for p in found]
+              report['machine_rules_generated'] = len(found) == 1
+              report['missing_rules'] = {n: any(n in p.read_text(errors='ignore') for p in paths) for n in MISSING}
 
           def verify_macho(path, filetype):
               # Only a thin, linked, target-matching executable can count as a linked kernel.
@@ -349,14 +370,18 @@ jobs:
               prepare_build(root)
               log = root / 'make.log'
               print('Starting Apple XNU build', flush=True)
-              with log.open('w') as writer:
-                  build = subprocess.run(command, cwd=src, env=env, stdout=writer,
-                                         stderr=subprocess.STDOUT, timeout=2100)
-              report['make_exit'] = build.returncode
+              report['lto'] = False
+              report['public_header_count'] = len(list((root/'ksdk/usr/local/include/kernel/TrustCache').glob('*.h')))
+              try:
+                  with log.open('w') as writer:
+                      build = subprocess.run(command, cwd=src, env=env, stdout=writer,
+                                             stderr=subprocess.STDOUT, timeout=2280)
+                  report['make_exit'] = build.returncode
+              except subprocess.TimeoutExpired:
+                  report.update(make_exit=124, timeout=True)
               target = root/'obj/DEVELOPMENT_ARM64_BCM2837'
               objects = [p for p in target.rglob('*') if p.suffix in ('.o', '.cpo') and p.is_file()]
-              rules = target/'osfmk/Makefile'
-              report['machine_rules_generated'] = rules.is_file() and 'bcopy.o:' in rules.read_text(errors='ignore')
+              check_rules(target, report)
               report['target_objects'] = len(objects)
               report['arm64e_objects'] = 0
               for path in objects:
@@ -366,8 +391,7 @@ jobs:
                       magic, cpu, sub, kind = struct.unpack('<4I', h)
                       if (magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, 1):
                           report['arm64e_objects'] += 1
-              report['missing_rules'] = {n: any(n in p.read_text(errors='ignore') for p in
-                                         target.rglob('Makefile')) for n in MISSING}
+              report['other_objects'] = report['target_objects'] - report['arm64e_objects']
               tool = root/'obj/SETUP/config/config'
               report['config_signed'] = tool.is_file() and subprocess.run(
                   ['codesign', '--verify', '--strict', tool], cwd=root, env=env, capture_output=True).returncode == 0
@@ -388,7 +412,7 @@ jobs:
                   report['missing_sources_in_errors'] = [n for n in MISSING if any(n in e for e in errors)]
                   for line in list(errors.values())[:60] + list(tail):
                       print('  |', line)
-              report['output'] = inspect_result(root, build.returncode)
+              report['output'] = inspect_result(root, report['make_exit'])
               check(report['config_signed'], 'Host config signature not verified')
               check(report['machine_rules_generated'] and not any(report['missing_rules'].values()),
                     'Review target machine rules')
