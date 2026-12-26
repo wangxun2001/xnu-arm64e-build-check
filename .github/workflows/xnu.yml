@@ -52,6 +52,46 @@ jobs:
               "local-availability.patch": [
                   "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/patches/xnu-12377/local-availability.patch",
                   "fc43703425115c82a3bdde8621053dd32de1a525e3764b365f5aacfe11897e26"
+              ],
+              "libplatform.tgz": [
+                  "https://codeload.github.com/apple-oss-distributions/libplatform/tar.gz/b7ed7cf5cf7dd12b98672435db2225a860f199d8",
+                  "3a97539c061b1696c5b27bb887f75364518e1a21f75c2e3d22c95f628e1a4e92"
+              ],
+              "libdispatch.tgz": [
+                  "https://codeload.github.com/apple-oss-distributions/libdispatch/tar.gz/701f4d1a24ae9c6863901bbbb22624b7d1b87321",
+                  "ec62694a01efffb87cce7e66ee448a0f005b1a133eacb4237243bb0d25d4f429"
+              ],
+              "apple-only-cpu-tunables.patch": [
+                  "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/patches/xnu-12377/apple-only-cpu-tunables.patch",
+                  "3e639e6549c6fc56599d95c4a84ae5ee6123628108ece5976c30e65c19659dee"
+              ],
+              "kernel-sdk-root.patch": [
+                  "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/patches/xnu-12377/kernel-sdk-root.patch",
+                  "ce6eb317c60db1a5a4e9411029bd014bdc691364ea5ce57ec205faf00cff61ea"
+              ],
+              "source-machine-layer.patch": [
+                  "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/patches/xnu-12377/source-machine-layer.patch",
+                  "5aa6607f97c3f823a94dd67df7cf14a0c2a27cfa435513ab29bc7a33f9bda500"
+              ],
+              "apple-only-core-type.patch": [
+                  "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/patches/xnu-12377/apple-only-core-type.patch",
+                  "78c2bd61a204ae682f878bc498d98cd0b7bec4ff56ef9eb69e3b036fdd1aaf7e"
+              ],
+              "optional-kernel-support-archive.patch": [
+                  "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/patches/xnu-12377/optional-kernel-support-archive.patch",
+                  "f344edb0abb74082aa382ac902e0dec1045b3d501981a0e0aa8776f77fd82786"
+              ],
+              "macos-target-kernel.patch": [
+                  "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-target-kernel.patch",
+                  "f182317b88d22160938c605582655a4b396a29064cb8e0eebf806c94881c0f64"
+              ],
+              "public-entitlements-header.patch": [
+                  "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/patches/xnu-12377/public-entitlements-header.patch",
+                  "132dd15ce3fc31dbe175c2fcf1d9cebcd42559cc1d97391ce2bd11122ffb652b"
+              ],
+              "public-entitlements-v2-header.patch": [
+                  "https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/patches/xnu-12377/public-entitlements-v2-header.patch",
+                  "3646aa669c4126b715f5b3504ec6f641a38d15399addbc67ab47308d35245e1c"
               ]
           }
           XNU = 'xnu-ac9718fb1af618d5ce8678d0dc6e8a58f252216f'
@@ -62,6 +102,9 @@ jobs:
               'config/MASTER.arm64.bcm2837', 'makedefs/MakeInc.def', 'osfmk/arm64/proc_reg.h',
               'pexpert/pexpert/arm64/BCM2837.h', 'pexpert/pexpert/arm64/Makefile',
               'pexpert/pexpert/arm64/board_config.h', 'bsd/sys/make_symbol_aliasing.sh',
+              'osfmk/arm64/start.s', 'config/MASTER', 'osfmk/conf/files.arm64',
+              'pexpert/pexpert/arm64/apple_arm64_cpu.h', 'bsd/kern/syscalls.master',
+              'bsd/sys/mman.h', 'osfmk/vm/vm_compressor.c', 'osfmk/vm/vm_compressor_backing_store.c',
           }
           MISSING = ('amcc_rorgn_ppl.c', 'amcc_rorgn_ppl_amcc.c', 'amcc_rorgn_common.c',
                      'amcc_rorgn_pv_ctrr.c')
@@ -98,7 +141,7 @@ jobs:
                       shutil.copyfile(local / name, path)
                   check(digest(path) == sha, 'Unexpected input: ' + name)
                   print('verified', name, sha, flush=True)
-              for name in ('xnu.tgz', 'availability.tgz'):
+              for name in ('xnu.tgz', 'availability.tgz', 'libplatform.tgz', 'libdispatch.tgz'):
                   execute(['tar', '-xzf', root / name], root, env)
               src = root / XNU
               av = root / AV / 'availability.pl'
@@ -109,13 +152,67 @@ jobs:
                   if not name.endswith('.patch'):
                       continue
                   patch = root / name
+                  if name in ('public-entitlements-header.patch', 'public-entitlements-v2-header.patch'):
+                      continue  # Only their pinned header declarations are used below.
                   paths = re.findall(r'^diff --git a/(\S+) b/(\S+)$', patch.read_text(), re.M)
                   check(paths and all(a == b and b in PATCHED for a, b in paths), 'Unexpected patch scope')
                   dests.update(b for a, b in paths)
                   execute(['git', 'apply', '--check', patch], src, env)
                   execute(['git', 'apply', patch], src, env)
               check(dests == PATCHED, 'Incomplete machine configuration')
+              machine = src/'osfmk/conf/files.arm64'
+              check(digest(machine) == '594d3407f2e5769123965c1c88d4e3380c08de306ea01616b2cabacc28e38de4',
+                    'Machine options changed')
+              # XNU config compares the option emitted by MASTER, not its feature alias.
+              machine.write_bytes(machine.read_bytes().replace(b' apple_amcc\n', b' config_apple_amcc\n'))
+              platform_src, = root.glob('libplatform-*')
+              dispatch, = root.glob('libdispatch-*')
+              inc = root/'ksdk/usr/local/include'
+              for d in ('include', 'private'):
+                  shutil.copytree(platform_src/d, inc, dirs_exist_ok=True)
+              (inc/'kernel/os').mkdir(parents=True)
+              for h in (dispatch/'os').glob('*.h'):
+                  p = subprocess.run(['unifdef', '-DKERNEL=1', '-DOS_FIREHOSE_SPI=1',
+                                      '-DOS_VOUCHER_ACTIVITY_SPI_TYPES=1', '-UOS_VOUCHER_ACTIVITY_SPI', h],
+                                     capture_output=True, env=env, timeout=20)
+                  check(p.returncode in (0, 1), 'Header generation: '+h.name)
+                  (inc/'os'/h.name).write_bytes(p.stdout)
+              shutil.copyfile(inc/'os/firehose_buffer_private.h', inc/'kernel/os/firehose_buffer_private.h')
+              # Provide declarations for opaque pointer types and constant names only.
+              types = root/'public-entitlements-v2-header.patch'
+              execute(['git', 'apply', '--check', types], root, env)
+              execute(['git', 'apply', types], root, env)
+              shutil.copytree(root/'EXTERNAL_HEADERS/CoreEntitlements/V2', inc/'kernel/CoreEntitlements/V2')
+              labels = (root/'public-entitlements-header.patch').read_text()
+              constants = re.findall(r'^\+(#define kCSWebBrowser\w+Entitlement "com\.apple\.developer\.web-browser-engine\.[a-z]+")$', labels, re.M)
+              check(len(constants) == 4, 'Unexpected header declarations')
+              header = inc/'kernel/CodeSignature/Entitlements.h'
+              header.parent.mkdir()
+              header.write_bytes(('#pragma once\n#include <CoreEntitlements/CoreEntitlements.h>\n' +
+                                  '\n'.join(constants)+'\n').encode())
               return src, av
+
+          def logging_library(src, root, sdk, env):
+              dispatch, = root.glob('libdispatch-*')
+              dest = root/'ksdk/usr/local/lib/kernel'
+              dest.mkdir(parents=True)
+              includes = [dispatch, src/'libkern/firehose', src/'libkern/os', src/'osfmk', src/'bsd',
+                          src/'libkern', src/'pexpert', src/'iokit', root/'ksdk/usr/local/include',
+                          src/'EXTERNAL_HEADERS', src/'osfmk/libsa']
+              obj = dest/'firehose_buffer.o'
+              execute(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', TARGET, '-std=gnu11',
+                       '-Os', '-ffreestanding', '-mkernel', '-nostdinc', '-DKERNEL=1',
+                       '-DDISPATCH_USE_DTRACE=0', '-DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1',
+                       '-DOS_ATOMIC_CONFIG_STARVATION_FREE_ONLY=0', *['-I'+str(p) for p in includes],
+                       '-idirafter', sdk/'usr/include', '-c', dispatch/'src/firehose/firehose_buffer.c',
+                       '-o', obj], root, env)
+              info = verify_macho(obj, 1)
+              archive = dest/'libfirehose_kernel.a'
+              execute(['xcrun', 'libtool', '-static', '-o', archive, obj], root, env)
+              check('_firehose_buffer_create' in execute(['xcrun', 'nm', '-g', archive], root, env),
+                    'Missing logging library entry')
+              info['archive'] = digest(archive)
+              return info
 
           def prepare_build(root):
               # Recursive GNU make changes directory before it reads the subordinate makefiles.
@@ -124,15 +221,20 @@ jobs:
 
           def make_args(root, sdk):
               # The public SDK lacks some optional search paths in MakeInc.def.
-              # Keep all existing ones. Do not create directories, supply headers or relax warnings.
+              # Use public exports in a separate prefix. Preserve all other existing SDK paths.
               private = sdk/'System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders'
               dirs = [sdk/'usr/local/include/kernel', sdk/'usr/local/include/iBoot',
                       private/'AppleFeatures', private/'platform']
+              extra = root/'ksdk/usr/local/include'
               def flags(paths):
                   return ' '.join('-I'+str(p) for p in paths if p.is_dir())
               return ['make', 'build', 'SDKROOT=iphoneos', 'HOST_SDKROOT=macosx',
                       'SDKVERSION=27.0', 'PLATFORM_FOR_CONFIG=MacOSX', 'ARCH_CONFIGS=ARM64',
-                      'INCFLAGS_SDK='+flags(dirs[:3]), 'INCFLAGS_PLATFORM='+flags(dirs[3:]),
+                      'INCFLAGS_SDK='+flags([extra/'kernel', extra]+dirs[:3]),
+                      'INCFLAGS_PLATFORM='+flags(dirs[3:]+[extra/'platform']),
+                      'KERNEL_SDKROOT='+str(root/'ksdk'), 'ARM64_LARGE_MEMORY=0',
+                      'ARM64_LINK_ADDR=0xfffffff007004000', 'ARM64_PLKSEG_ADDR=0xfffffff004004000',
+                      'CFLAGS_EXTRA=-Wno-error=reserved-identifier',
                       'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',
                       'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=DEVELOPMENT',
                       'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
@@ -238,6 +340,10 @@ jobs:
                        '-c', probe, '-o', root/'sample.o'], root, env)
               report['compiler_probe'] = verify_macho(root/'sample.o', 1)
               sdk = diagnostics(src, root, env, report)
+              try:
+                  report['logging_library'] = logging_library(src, root, sdk, env)
+              except (RuntimeError, subprocess.SubprocessError) as exc:
+                  report['logging_error'] = str(exc)[:200]
               command = make_args(root, sdk)
               report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
               prepare_build(root)
@@ -249,6 +355,8 @@ jobs:
               report['make_exit'] = build.returncode
               target = root/'obj/DEVELOPMENT_ARM64_BCM2837'
               objects = [p for p in target.rglob('*') if p.suffix in ('.o', '.cpo') and p.is_file()]
+              rules = target/'osfmk/Makefile'
+              report['machine_rules_generated'] = rules.is_file() and 'bcopy.o:' in rules.read_text(errors='ignore')
               report['target_objects'] = len(objects)
               report['arm64e_objects'] = 0
               for path in objects:
@@ -265,19 +373,26 @@ jobs:
                   ['codesign', '--verify', '--strict', tool], cwd=root, env=env, capture_output=True).returncode == 0
               with log.open(errors='replace') as reader:
                   from collections import deque
-                  tail, errors = deque(maxlen=10), {}
+                  tail, errors, headers = deque(maxlen=10), {}, set()
                   for line in reader:
                       line = line.rstrip().replace(str(root), '<build>')
                       tail.append(line[-450:])
+                      name = re.search(r"fatal error: '([^']+)' file not found", line)
+                      if name:
+                          headers.add(name[1][:120])
                       hit = re.search(r'error:|No rule to make|not found|No such file|Undefined symbols', line, re.I)
                       if hit:
                           errors.setdefault(line[hit.start():][:200], line[-450:])
                   report['unique_diagnostics'] = len(errors)
+                  report['missing_headers'] = sorted(headers)[:40]
                   report['missing_sources_in_errors'] = [n for n in MISSING if any(n in e for e in errors)]
                   for line in list(errors.values())[:60] + list(tail):
                       print('  |', line)
               report['output'] = inspect_result(root, build.returncode)
               check(report['config_signed'], 'Host config signature not verified')
+              check(report['machine_rules_generated'] and not any(report['missing_rules'].values()),
+                    'Review target machine rules')
+              check('logging_library' in report, 'Public logging library not verified')
               report['reference_kernel_linked'] = True
               check(report['qualifier_probe_exit'] == 0, 'Compiler extension check failed')
 
