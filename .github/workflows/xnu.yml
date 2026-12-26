@@ -11,7 +11,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
-      - name: Compile five objects only
+      - name: Compile five objects and two VM providers
         shell: bash
         run: |
           set -euo pipefail
@@ -29,396 +29,406 @@ jobs:
           import tempfile
           U = 'https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/'
           ASSETS = {
-              'public-headers.tgz': ['https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/aca3beaa3dfbd42498b42c5e5ce20a938e6554e5', 'b1715dd64ba8b1c7a06211ae7be50fa60aaacac45713d5f45491b281aa37dc14'],
-              'xnu.tgz': ['https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/ac9718fb1af618d5ce8678d0dc6e8a58f252216f', '577f4a220304296332e28c802779e7b5e6a27a46812315aacf61c0269a03e12a'],
-              'availability.tgz': ['https://codeload.github.com/apple-oss-distributions/AvailabilityVersions/tar.gz/933f9360f1b70dfbda5548386a3d65e0358b4f7d', '471876411d4a01b2f69236cb6d915fcd8d7cb1c1a6190efa2c76edad6cdb1ef1'],
-              'bcm2837-machine-config.patch': [U + 'patches/xnu-12377/bcm2837-machine-config.patch', 'aee609b3a399a34aecd1fdff8a96622ab520b531bc981a9bd8e1f45c458e3adf'],
-              'macos-machine-config.patch': [U + 'profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-machine-config.patch', '742dcded530a5ea7fa73e74959b5d0e42186c94776312cec90872a334a7c7362'],
-              'no-apple-cpu-counters.patch': [U + 'patches/xnu-12377/no-apple-cpu-counters.patch', '3d1a22541d38519be6fac6e9ef5b795d35bcfba2cfb4181e0dce1d0fa3ec75df'],
-              'local-availability.patch': [U + 'patches/xnu-12377/local-availability.patch', 'fc43703425115c82a3bdde8621053dd32de1a525e3764b365f5aacfe11897e26'],
-              'libplatform.tgz': ['https://codeload.github.com/apple-oss-distributions/libplatform/tar.gz/b7ed7cf5cf7dd12b98672435db2225a860f199d8', '3a97539c061b1696c5b27bb887f75364518e1a21f75c2e3d22c95f628e1a4e92'],
-              'libdispatch.tgz': ['https://codeload.github.com/apple-oss-distributions/libdispatch/tar.gz/701f4d1a24ae9c6863901bbbb22624b7d1b87321', 'ec62694a01efffb87cce7e66ee448a0f005b1a133eacb4237243bb0d25d4f429'],
-              'apple-only-cpu-tunables.patch': [U + 'patches/xnu-12377/apple-only-cpu-tunables.patch', '3e639e6549c6fc56599d95c4a84ae5ee6123628108ece5976c30e65c19659dee'],
-              'kernel-sdk-root.patch': [U + 'patches/xnu-12377/kernel-sdk-root.patch', 'ce6eb317c60db1a5a4e9411029bd014bdc691364ea5ce57ec205faf00cff61ea'],
-              'source-machine-layer.patch': [U + 'patches/xnu-12377/source-machine-layer.patch', '5aa6607f97c3f823a94dd67df7cf14a0c2a27cfa435513ab29bc7a33f9bda500'],
-              'apple-only-core-type.patch': [U + 'patches/xnu-12377/apple-only-core-type.patch', '78c2bd61a204ae682f878bc498d98cd0b7bec4ff56ef9eb69e3b036fdd1aaf7e'],
-              'optional-kernel-support-archive.patch': [U + 'patches/xnu-12377/optional-kernel-support-archive.patch', 'f344edb0abb74082aa382ac902e0dec1045b3d501981a0e0aa8776f77fd82786'],
-              'macos-target-kernel.patch': [U + 'profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-target-kernel.patch', 'f182317b88d22160938c605582655a4b396a29064cb8e0eebf806c94881c0f64'],
-              'public-entitlements-header.patch': [U + 'patches/xnu-12377/public-entitlements-header.patch', '132dd15ce3fc31dbe175c2fcf1d9cebcd42559cc1d97391ce2bd11122ffb652b'],
-              'public-entitlements-v2-header.patch': [U + 'patches/xnu-12377/public-entitlements-v2-header.patch', '3646aa669c4126b715f5b3504ec6f641a38d15399addbc67ab47308d35245e1c'],
+            'public-headers.tgz': ['https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/aca3beaa3dfbd42498b42c5e5ce20a938e6554e5', 'b1715dd64ba8b1c7a06211ae7be50fa60aaacac45713d5f45491b281aa37dc14'],
+            'xnu.tgz': ['https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/ac9718fb1af618d5ce8678d0dc6e8a58f252216f', '577f4a220304296332e28c802779e7b5e6a27a46812315aacf61c0269a03e12a'],
+            'availability.tgz': ['https://codeload.github.com/apple-oss-distributions/AvailabilityVersions/tar.gz/933f9360f1b70dfbda5548386a3d65e0358b4f7d', '471876411d4a01b2f69236cb6d915fcd8d7cb1c1a6190efa2c76edad6cdb1ef1'],
+            'bcm2837-machine-config.patch': [U + 'patches/xnu-12377/bcm2837-machine-config.patch', 'aee609b3a399a34aecd1fdff8a96622ab520b531bc981a9bd8e1f45c458e3adf'],
+            'macos-machine-config.patch': [U + 'profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-machine-config.patch', '742dcded530a5ea7fa73e74959b5d0e42186c94776312cec90872a334a7c7362'],
+            'no-apple-cpu-counters.patch': [U + 'patches/xnu-12377/no-apple-cpu-counters.patch', '3d1a22541d38519be6fac6e9ef5b795d35bcfba2cfb4181e0dce1d0fa3ec75df'],
+            'local-availability.patch': [U + 'patches/xnu-12377/local-availability.patch', 'fc43703425115c82a3bdde8621053dd32de1a525e3764b365f5aacfe11897e26'],
+            'libplatform.tgz': ['https://codeload.github.com/apple-oss-distributions/libplatform/tar.gz/b7ed7cf5cf7dd12b98672435db2225a860f199d8', '3a97539c061b1696c5b27bb887f75364518e1a21f75c2e3d22c95f628e1a4e92'],
+            'libdispatch.tgz': ['https://codeload.github.com/apple-oss-distributions/libdispatch/tar.gz/701f4d1a24ae9c6863901bbbb22624b7d1b87321', 'ec62694a01efffb87cce7e66ee448a0f005b1a133eacb4237243bb0d25d4f429'],
+            'apple-only-cpu-tunables.patch': [U + 'patches/xnu-12377/apple-only-cpu-tunables.patch', '3e639e6549c6fc56599d95c4a84ae5ee6123628108ece5976c30e65c19659dee'],
+            'kernel-sdk-root.patch': [U + 'patches/xnu-12377/kernel-sdk-root.patch', 'ce6eb317c60db1a5a4e9411029bd014bdc691364ea5ce57ec205faf00cff61ea'],
+            'source-machine-layer.patch': [U + 'patches/xnu-12377/source-machine-layer.patch', '5aa6607f97c3f823a94dd67df7cf14a0c2a27cfa435513ab29bc7a33f9bda500'],
+            'apple-only-core-type.patch': [U + 'patches/xnu-12377/apple-only-core-type.patch', '78c2bd61a204ae682f878bc498d98cd0b7bec4ff56ef9eb69e3b036fdd1aaf7e'],
+            'optional-kernel-support-archive.patch': [U + 'patches/xnu-12377/optional-kernel-support-archive.patch', 'f344edb0abb74082aa382ac902e0dec1045b3d501981a0e0aa8776f77fd82786'],
+            'macos-target-kernel.patch': [U + 'profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-target-kernel.patch', 'f182317b88d22160938c605582655a4b396a29064cb8e0eebf806c94881c0f64'],
+            'public-entitlements-header.patch': [U + 'patches/xnu-12377/public-entitlements-header.patch', '132dd15ce3fc31dbe175c2fcf1d9cebcd42559cc1d97391ce2bd11122ffb652b'],
+            'public-entitlements-v2-header.patch': [U + 'patches/xnu-12377/public-entitlements-v2-header.patch', '3646aa669c4126b715f5b3504ec6f641a38d15399addbc67ab47308d35245e1c'],
           }
           XNU = 'xnu-ac9718fb1af618d5ce8678d0dc6e8a58f252216f'
           AV = 'AvailabilityVersions-933f9360f1b70dfbda5548386a3d65e0358b4f7d'
           TITLE = 'mach.development.bcm2837'
           TARGET = 'arm64e-apple-ios27.0'
           PATCHED = {
-              'config/MASTER.arm64.bcm2837', 'makedefs/MakeInc.def', 'osfmk/arm64/proc_reg.h',
-              'pexpert/pexpert/arm64/BCM2837.h', 'pexpert/pexpert/arm64/Makefile',
-              'pexpert/pexpert/arm64/board_config.h', 'bsd/sys/make_symbol_aliasing.sh',
-              'osfmk/arm64/start.s', 'config/MASTER', 'osfmk/conf/files.arm64',
-              'pexpert/pexpert/arm64/apple_arm64_cpu.h', 'bsd/kern/syscalls.master',
-              'bsd/sys/mman.h', 'osfmk/vm/vm_compressor.c', 'osfmk/vm/vm_compressor_backing_store.c',
+            'config/MASTER.arm64.bcm2837', 'makedefs/MakeInc.def', 'osfmk/arm64/proc_reg.h',
+            'pexpert/pexpert/arm64/BCM2837.h', 'pexpert/pexpert/arm64/Makefile',
+            'pexpert/pexpert/arm64/board_config.h', 'bsd/sys/make_symbol_aliasing.sh',
+            'osfmk/arm64/start.s', 'config/MASTER', 'osfmk/conf/files.arm64',
+            'pexpert/pexpert/arm64/apple_arm64_cpu.h', 'bsd/kern/syscalls.master',
+            'bsd/sys/mman.h', 'osfmk/vm/vm_compressor.c', 'osfmk/vm/vm_compressor_backing_store.c',
           }
           MISSING = ('amcc_rorgn_ppl.c', 'amcc_rorgn_ppl_amcc.c', 'amcc_rorgn_common.c',
-                     'amcc_rorgn_pv_ctrr.c')
+                 'amcc_rorgn_pv_ctrr.c')
           def check(condition, message):
-              if not condition:
-                  raise RuntimeError(message)
+            if not condition:
+              raise RuntimeError(message)
           def digest(path):
-              h = hashlib.sha256()
-              with path.open('rb') as f:
-                  for block in iter(lambda: f.read(1048576), b''):
-                      h.update(block)
-              return h.hexdigest()
+            h = hashlib.sha256()
+            with path.open('rb') as f:
+              for block in iter(lambda: f.read(1048576), b''):
+                h.update(block)
+            return h.hexdigest()
           def execute(args, cwd, env, timeout=120):
-              proc = subprocess.run(args, cwd=cwd, env=env, text=True, errors='replace',
-                                    capture_output=True, timeout=timeout)
-              if proc.returncode:
-                  for line in proc.stderr.splitlines()[-6:]:
-                      print('  |', line[:300])
-                  raise RuntimeError(f'{Path(args[0]).name} failed, exit {proc.returncode}')
-              return proc.stdout.strip()
+            proc = subprocess.run(args, cwd=cwd, env=env, text=True, errors='replace',
+                        capture_output=True, timeout=timeout)
+            if proc.returncode:
+              for line in proc.stderr.splitlines()[-6:]:
+                print('  |', line[:300])
+              raise RuntimeError(f'{Path(args[0]).name} failed, exit {proc.returncode}')
+            return proc.stdout.strip()
           def stage(root, env, local=None):
-              for name, (url, sha) in ASSETS.items():
-                  path = root / name
-                  if local is None:
-                      execute(['curl', '--proto', '=https', '--proto-redir', '=https', '-fsSL',
-                               '--retry', '2', '--connect-timeout', '15', '--max-time', '90',
-                               '-o', path, url], root, env, 300)
-                  else:
-                      shutil.copyfile(local / name, path)
-                  check(digest(path) == sha, 'Unexpected input: ' + name)
-                  print('verified', name, sha, flush=True)
-              for name in ('xnu.tgz', 'availability.tgz', 'libplatform.tgz', 'libdispatch.tgz'):
-                  execute(['tar', '-xzf', root / name], root, env)
-              src = root / XNU
-              av = root / AV / 'availability.pl'
-              check(src.joinpath('Makefile').is_file() and os.access(av, os.X_OK)
-                    and os.access(av.with_name('availability'), os.X_OK), 'Incomplete source archive')
-              dests = set()
-              for name in ASSETS:
-                  if not name.endswith('.patch'):
-                      continue
-                  patch = root / name
-                  if name in ('public-entitlements-header.patch', 'public-entitlements-v2-header.patch'):
-                      continue  # Only their pinned header declarations are used below.
-                  paths = re.findall(r'^diff --git a/(\S+) b/(\S+)$', patch.read_text(), re.M)
-                  check(paths and all(a == b and b in PATCHED for a, b in paths), 'Unexpected patch scope')
-                  dests.update(b for a, b in paths)
-                  execute(['git', 'apply', '--check', patch], src, env)
-                  execute(['git', 'apply', patch], src, env)
-              check(dests == PATCHED, 'Incomplete machine configuration')
-              machine = src/'osfmk/conf/files.arm64'
-              check(digest(machine) == '594d3407f2e5769123965c1c88d4e3380c08de306ea01616b2cabacc28e38de4',
-                    'Machine options changed')
-              machine.write_bytes(machine.read_bytes().replace(b' apple_amcc\n', b' config_apple_amcc\n'))
-              platform_src, = root.glob('libplatform-*')
-              dispatch, = root.glob('libdispatch-*')
-              inc = root/'ksdk/usr/local/include'
-              for d in ('include', 'private'):
-                  shutil.copytree(platform_src/d, inc, dirs_exist_ok=True)
-              (inc/'kernel/os').mkdir(parents=True)
-              tc = 'xnu-aca3beaa3dfbd42498b42c5e5ce20a938e6554e5/EXTERNAL_HEADERS/TrustCache'
-              execute(['tar', '-xzf', root/'public-headers.tgz', tc], root, env)
-              headers = sorted((root/tc).glob('*.h'))
-              check([f.name for f in headers] == ['API.h', 'RawTypes.h', 'Return.h', 'Types.h', 'TypesConfig.h'],
-                    'Different TrustCache interfaces')
-              (inc/'kernel/TrustCache').mkdir()
-              for h in headers:
-                  shutil.copyfile(h, inc/'kernel/TrustCache'/h.name)
-              for h in (dispatch/'os').glob('*.h'):
-                  p = subprocess.run(['unifdef', '-DKERNEL=1', '-DOS_FIREHOSE_SPI=1',
-                                      '-DOS_VOUCHER_ACTIVITY_SPI_TYPES=1', '-UOS_VOUCHER_ACTIVITY_SPI', h],
-                                     capture_output=True, env=env, timeout=20)
-                  check(p.returncode in (0, 1), 'Header generation: '+h.name)
-                  (inc/'os'/h.name).write_bytes(p.stdout)
-              shutil.copyfile(inc/'os/firehose_buffer_private.h', inc/'kernel/os/firehose_buffer_private.h')
-              types = root/'public-entitlements-v2-header.patch'
-              execute(['git', 'apply', '--check', types], root, env)
-              execute(['git', 'apply', types], root, env)
-              shutil.copytree(root/'EXTERNAL_HEADERS/CoreEntitlements/V2', inc/'kernel/CoreEntitlements/V2')
-              labels = (root/'public-entitlements-header.patch').read_text()
-              constants = re.findall(r'^\+(#define kCSWebBrowser\w+Entitlement "com\.apple\.developer\.web-browser-engine\.[a-z]+")$', labels, re.M)
-              check(len(constants) == 4, 'Unexpected header declarations')
-              header = inc/'kernel/CodeSignature/Entitlements.h'
-              header.parent.mkdir()
-              header.write_bytes(('#pragma once\n#include <CoreEntitlements/CoreEntitlements.h>\n' +
-                                  '\n'.join(constants)+'\n').encode())
-              return src, av
-          def logging_library(src, root, sdk, env):
-              dispatch, = root.glob('libdispatch-*')
-              dest = root/'ksdk/usr/local/lib/kernel'
-              dest.mkdir(parents=True)
-              includes = [dispatch, src/'libkern/firehose', src/'libkern/os', src/'osfmk', src/'bsd',
-                          src/'libkern', src/'pexpert', src/'iokit', root/'ksdk/usr/local/include',
-                          src/'EXTERNAL_HEADERS', src/'osfmk/libsa']
-              obj = dest/'firehose_buffer.o'
-              execute(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', TARGET, '-std=gnu11',
-                       '-Os', '-ffreestanding', '-mkernel', '-nostdinc', '-DKERNEL=1',
-                       '-DDISPATCH_USE_DTRACE=0', '-DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1',
-                       '-DOS_ATOMIC_CONFIG_STARVATION_FREE_ONLY=0', *['-I'+str(p) for p in includes],
-                       '-idirafter', sdk/'usr/include', '-c', dispatch/'src/firehose/firehose_buffer.c',
-                       '-o', obj], root, env)
-              info = verify_macho(obj, 1)
-              archive = dest/'libfirehose_kernel.a'
-              execute(['xcrun', 'libtool', '-static', '-o', archive, obj], root, env)
-              check('_firehose_buffer_create' in execute(['xcrun', 'nm', '-g', archive], root, env),
-                    'Missing logging library entry')
-              info['archive'] = digest(archive)
-              return info
-          def trim_counter(src):
-              f = src/'bsd/vfs/vfs_cache.c'
-              check(digest(f) == '7cbebc35ca10c1552140bbe89be675e8fb3a66b2596e93be5410ff5f870fcbf3', 'VFS version')
-              s = f.read_bytes().replace(b'\tuint32_t          chain_len = 0;', b'').replace(b'chain_len++, ', b'')
-              check(b'chain_len' not in s, 'Unexpected VFS use')
-              f.write_bytes(s)
-          def control(src, root, env):
-              path = root/'config-check'
-              path.mkdir()
-              conf = src/'osfmk/conf'
-              e = dict(env, OBJROOT=str(root/'obj'), SRCROOT=str(src), SOURCE=str(conf))
-              execute(['tcsh','-f',src/'SETUP/config/doconf','-c','-cpu','ARM64','-soc','bcm2837',
-                       '-platform','MacOSX','-d',path,'-s',conf,'-m',src/'config','DEVELOPMENT'], path, e)
-              s = (path/'Makefile').read_text()
-              check('bcopy.o: $(SOURCE_DIR)/osfmk/arm64/bcopy.s' in s, 'Missing control')
-              return [name for name in MISSING if name in s]
-          GROUPS = dict(osfmk='status.o pmap.o vm_shared_region.o vm_shared_region_pager.o', bsd='sysctl.o')
-          def focus(src, cmd):
-              def change(f, old, new):
-                  s = f.read_text()
-                  check(s.count(old)==1, 'focus version')
-                  with f.open('w') as out: out.write(s.replace(old, new))
-              change(src/'Makefile', 'COMP_SUBDIRS_ARM64 = $(ALL_SUBDIRS)', 'COMP_SUBDIRS_ARM64 = bsd osfmk')
-              for sub, targets in GROUPS.items():
-                  for tail in ('filelist', 'libfilelist'):
-                      change(src/sub/'conf/Makefile.template', 'do_all: $(COMPONENT).'+tail, 'do_all: '+targets)
-              f=src/'osfmk/arm/pmap/pmap.c'
-              check(digest(f)=='90312d444fae75ef692106aa0ce755bfcf046395fe39d0c8bda72077d2adb9f0','pmap version')
-              change(f,'#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>',
-                     '#if XNU_MONITOR || CONFIG_SPTM\n#error Wrong profile\n#endif\n'
-                     'extern void sart_bootstrap(void);\n'
-                     'MARK_AS_PMAP_TEXT static void pmap_phys_write_disable(vm_address_t);\n'
-                     'extern const void *ptep_get_iommu(const pt_entry_t *);\n'
-                     'extern void pmap_ppl_lockdown_pages(vm_address_t,vm_size_t,unsigned,bool);\n'
-                     'extern void pmap_ppl_unlockdown_pages(vm_address_t,vm_size_t,unsigned,bool);')
-              i=next(i for i,s in enumerate(cmd) if s.startswith('CFLAGS_EXTRA='))
-              cmd[i]+=' -DHAS_APPLE_PAC=1 -march=armv8.3-a'
-              cmd.extend(['-k', 'BUILD_WERROR=0'])
-          def prepare_build(root):
-              for name in ('obj', 'sym', 'dst', 'obj/DEVELOPMENT_ARM64_BCM2837', 'obj/SETUP/config'):
-                  (root/name).mkdir(parents=True, exist_ok=False)
-          def make_args(root, sdk):
-              private = sdk/'System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders'
-              dirs = [sdk/'usr/local/include/kernel', sdk/'usr/local/include/iBoot',
-                      private/'AppleFeatures', private/'platform']
-              extra = root/'ksdk/usr/local/include'
-              def flags(paths):
-                  return ' '.join('-I'+str(p) for p in paths if p.is_dir())
-              return ['make', 'build', 'SDKROOT=iphoneos', 'HOST_SDKROOT=macosx',
-                      'SDKVERSION=27.0', 'PLATFORM_FOR_CONFIG=MacOSX', 'ARCH_CONFIGS=ARM64',
-                      'INCFLAGS_SDK='+flags([extra/'kernel', extra]+dirs[:3]),
-                      'INCFLAGS_PLATFORM='+flags(dirs[3:]+[extra/'platform']),
-                      'KERNEL_SDKROOT='+str(root/'ksdk'), 'ARM64_LARGE_MEMORY=0',
-                      'ARM64_LINK_ADDR=0xfffffff007004000', 'ARM64_PLKSEG_ADDR=0xfffffff004004000',
-                      'CFLAGS_EXTRA=-Wno-error=reserved-identifier',
-                      'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',
-                      'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=DEVELOPMENT',
-                      'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
-                      'KERNEL_BUILDS_IN_PARALLEL=1', 'BUILD_LTO=0', 'MAKEJOBS=-j2', '-j2',
-                      'OBJROOT='+str(root/'obj'), 'DSTROOT='+str(root/'dst'), 'SYMROOT='+str(root/'sym')]
-          def check_rules(target, report):
-              paths = sorted(target.rglob('Makefile'))
-              found = [p for p in paths if 'osfmk' in p.parts and
-                       'bcopy.o: $(SOURCE_DIR)/osfmk/arm64/bcopy.s' in p.read_text(errors='ignore')]
-              report['rule_files'] = [str(p.relative_to(target)) for p in found]
-              report['machine_rules_generated'] = len(found) == 1
-              report['missing_rules'] = {n: any(n in p.read_text(errors='ignore') for p in paths) for n in MISSING}
-          def verify_macho(path, filetype):
-              data = path.read_bytes()
-              check(len(data) >= 32, 'Truncated Mach-O header')
-              magic, cpu, sub, kind, count, size, flags, _ = struct.unpack_from('<8I', data)
-              check((magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, filetype),
-                    'Not the requested arm64e Mach-O type')
-              off, end, versions, executable = 32, 32 + size, [], False
-              check(end <= len(data) and 0 < count <= size // 8, 'Invalid Mach-O commands')
-              for _ in range(count):
-                  cmd, n = struct.unpack_from('<II', data, off)
-                  check(n >= 8 and n % 8 == 0 and off + n <= end, 'Invalid load command length')
-                  if cmd == 0x32:
-                      check(n >= 24, 'Truncated deployment command')
-                      versions.append(struct.unpack_from('<II', data, off + 8))
-                  elif cmd == 0x19:
-                      check(n >= 72, 'Truncated segment')
-                      pos, length, _, initial, nsects = struct.unpack_from('<QQiiI', data, off + 40)
-                      check(72 + nsects * 80 <= n and pos + length <= len(data), 'Segment bounds')
-                      if initial & 4 and length:
-                          for i in range(nsects):
-                              j = off + 72 + 80*i
-                              name = data[j:j+16].rstrip(b'\0')
-                              nbytes, start = struct.unpack_from('<QI', data, j+40)
-                              if name == b'__text' and nbytes and pos <= start and start+nbytes <= pos+length:
-                                  executable = True
-                  off += n
-              check(off == end and versions == [(2, 27 << 16)], 'Expected iOS 27.0 deployment')
-              if filetype == 2:
-                  check(executable and b'Darwin Kernel Version ' in data, 'No XNU executable evidence')
-              return {'sha256': digest(path), 'bytes': len(data), 'target': TARGET, 'filetype': kind}
-          def inspect_result(root, status):
-              check(status == 0, f'XNU make failed with status {status}')
-              candidates = [p for p in (root/'obj').rglob(TITLE)
-                            if p.is_file() and not p.is_symlink() and '.dSYM' not in str(p)]
-              check(len(candidates) == 1, f'Expected one fresh kernel in OBJROOT, found {len(candidates)}')
-              return verify_macho(candidates[0], 2)
-          def diagnostics(src, root, env, report):
-              headers = ('IOKit/coreanalytics/CoreAnalyticsHub.h','IOKit/graphics/IOFramebuffer.h',
-                         'IOKit/hid/IOHIDEventTypes.h','IOKit/hid/IOHIDDevice.h','IOKit/IOSurface/IOSurface.h','arm64/ppl/sart.h')
-              found = {}
-              for sdk in ('macosx', 'iphoneos'):
-                  path = Path(execute(['xcrun', '--sdk', sdk, '--show-sdk-path'], root, env))
-                  if sdk == 'iphoneos':
-                      iphone = path
-                  roots = [path/'usr/local/include/kernel', path/'usr/include',
-                           path/'System/Library/Frameworks/Kernel.framework/Headers',
-                           path/'System/Library/Frameworks/Kernel.framework/PrivateHeaders']
-                  found[sdk] = {h: any((folder/h).is_file() for folder in roots) for h in headers}
-              report['sdk_header_paths'] = found
-              report['source_paths'] = {h: any((src/folder/h).is_file() for folder in
-                                        ('EXTERNAL_HEADERS', 'osfmk', 'libkern', 'bsd')) for h in headers}
-              config = root / 'config-probe.cpp'
-              config.write_text('#include <ptrauth.h>\n'
-                                'struct R { void *__ptrauth(ptrauth_key_process_independent_data, 1, '
-                                'ptrauth_string_discriminator("probe"), "authenticates-null-values") value; };\n'
-                                'void *read_field(R *item) { return item->value; }\n')
-              proc = subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang++', '-target', TARGET,
-                                     '-ffreestanding', '-std=gnu++17', '-c', config, '-o', root/'config-probe.o'],
-                                    cwd=root, env=env, timeout=60, capture_output=True, text=True)
-              report['qualifier_probe_exit'] = proc.returncode
-              if proc.returncode:
-                  for line in proc.stderr.splitlines()[:4]:
-                      print('  |', line[:320])
+            for name, (url, sha) in ASSETS.items():
+              path = root / name
+              if local is None:
+                execute(['curl', '--proto', '=https', '--proto-redir', '=https', '-fsSL',
+                     '--retry', '2', '--connect-timeout', '15', '--max-time', '90',
+                     '-o', path, url], root, env, 300)
               else:
-                  report['qualifier_probe'] = verify_macho(root/'config-probe.o', 1)
-              print('Preflight', json.dumps(report), flush=True)
-              return iphone
+                shutil.copyfile(local / name, path)
+              check(digest(path) == sha, 'Unexpected input: ' + name)
+              print('verified', name, sha, flush=True)
+            for name in ('xnu.tgz', 'availability.tgz', 'libplatform.tgz', 'libdispatch.tgz'):
+              execute(['tar', '-xzf', root / name], root, env)
+            src = root / XNU
+            av = root / AV / 'availability.pl'
+            check(src.joinpath('Makefile').is_file() and os.access(av, os.X_OK)
+                and os.access(av.with_name('availability'), os.X_OK), 'Incomplete source archive')
+            dests = set()
+            for name in ASSETS:
+              if not name.endswith('.patch'):
+                continue
+              patch = root / name
+              if name in ('public-entitlements-header.patch', 'public-entitlements-v2-header.patch'):
+                continue  # Only their pinned header declarations are used below.
+              paths = re.findall(r'^diff --git a/(\S+) b/(\S+)$', patch.read_text(), re.M)
+              check(paths and all(a == b and b in PATCHED for a, b in paths), 'Unexpected patch scope')
+              dests.update(b for a, b in paths)
+              execute(['git', 'apply', '--check', patch], src, env)
+              execute(['git', 'apply', patch], src, env)
+            check(dests == PATCHED, 'Incomplete machine configuration')
+            machine = src/'osfmk/conf/files.arm64'
+            check(digest(machine) == '594d3407f2e5769123965c1c88d4e3380c08de306ea01616b2cabacc28e38de4',
+                'Machine options changed')
+            machine.write_bytes(machine.read_bytes().replace(b' apple_amcc\n', b' config_apple_amcc\n'))
+            platform_src, = root.glob('libplatform-*')
+            dispatch, = root.glob('libdispatch-*')
+            inc = root/'ksdk/usr/local/include'
+            for d in ('include', 'private'):
+              shutil.copytree(platform_src/d, inc, dirs_exist_ok=True)
+            (inc/'kernel/os').mkdir(parents=True)
+            tc = 'xnu-aca3beaa3dfbd42498b42c5e5ce20a938e6554e5/EXTERNAL_HEADERS/TrustCache'
+            execute(['tar', '-xzf', root/'public-headers.tgz', tc], root, env)
+            headers = sorted((root/tc).glob('*.h'))
+            check([f.name for f in headers] == ['API.h', 'RawTypes.h', 'Return.h', 'Types.h', 'TypesConfig.h'],
+                'Different TrustCache interfaces')
+            (inc/'kernel/TrustCache').mkdir()
+            for h in headers:
+              shutil.copyfile(h, inc/'kernel/TrustCache'/h.name)
+            for h in (dispatch/'os').glob('*.h'):
+              p = subprocess.run(['unifdef', '-DKERNEL=1', '-DOS_FIREHOSE_SPI=1',
+                        '-DOS_VOUCHER_ACTIVITY_SPI_TYPES=1', '-UOS_VOUCHER_ACTIVITY_SPI', h],
+                         capture_output=True, env=env, timeout=20)
+              check(p.returncode in (0, 1), 'Header generation: '+h.name)
+              (inc/'os'/h.name).write_bytes(p.stdout)
+            shutil.copyfile(inc/'os/firehose_buffer_private.h', inc/'kernel/os/firehose_buffer_private.h')
+            types = root/'public-entitlements-v2-header.patch'
+            execute(['git', 'apply', '--check', types], root, env)
+            execute(['git', 'apply', types], root, env)
+            shutil.copytree(root/'EXTERNAL_HEADERS/CoreEntitlements/V2', inc/'kernel/CoreEntitlements/V2')
+            labels = (root/'public-entitlements-header.patch').read_text()
+            constants = re.findall(r'^\+(#define kCSWebBrowser\w+Entitlement "com\.apple\.developer\.web-browser-engine\.[a-z]+")$', labels, re.M)
+            check(len(constants) == 4, 'Unexpected header declarations')
+            header = inc/'kernel/CodeSignature/Entitlements.h'
+            header.parent.mkdir()
+            header.write_bytes(('#pragma once\n#include <CoreEntitlements/CoreEntitlements.h>\n' +
+                      '\n'.join(constants)+'\n').encode())
+            return src, av
+          def logging_library(src, root, sdk, env):
+            dispatch, = root.glob('libdispatch-*')
+            dest = root/'ksdk/usr/local/lib/kernel'
+            dest.mkdir(parents=True)
+            includes = [dispatch, src/'libkern/firehose', src/'libkern/os', src/'osfmk', src/'bsd',
+                  src/'libkern', src/'pexpert', src/'iokit', root/'ksdk/usr/local/include',
+                  src/'EXTERNAL_HEADERS', src/'osfmk/libsa']
+            obj = dest/'firehose_buffer.o'
+            execute(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', TARGET, '-std=gnu11',
+                 '-Os', '-ffreestanding', '-mkernel', '-nostdinc', '-DKERNEL=1',
+                 '-DDISPATCH_USE_DTRACE=0', '-DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1',
+                 '-DOS_ATOMIC_CONFIG_STARVATION_FREE_ONLY=0', *['-I'+str(p) for p in includes],
+                 '-idirafter', sdk/'usr/include', '-c', dispatch/'src/firehose/firehose_buffer.c',
+                 '-o', obj], root, env)
+            info = verify_macho(obj, 1)
+            archive = dest/'libfirehose_kernel.a'
+            execute(['xcrun', 'libtool', '-static', '-o', archive, obj], root, env)
+            check('_firehose_buffer_create' in execute(['xcrun', 'nm', '-g', archive], root, env),
+                'Missing logging library entry')
+            info['archive'] = digest(archive)
+            return info
+          def trim_counter(src):
+            f = src/'bsd/vfs/vfs_cache.c'
+            check(digest(f) == '7cbebc35ca10c1552140bbe89be675e8fb3a66b2596e93be5410ff5f870fcbf3', 'VFS version')
+            s = f.read_bytes().replace(b'\tuint32_t          chain_len = 0;', b'').replace(b'chain_len++, ', b'')
+            check(b'chain_len' not in s, 'Unexpected VFS use')
+            f.write_bytes(s)
+          def control(src, root, env):
+            path = root/'config-check'
+            path.mkdir()
+            conf = src/'osfmk/conf'
+            e = dict(env, OBJROOT=str(root/'obj'), SRCROOT=str(src), SOURCE=str(conf))
+            execute(['tcsh','-f',src/'SETUP/config/doconf','-c','-cpu','ARM64','-soc','bcm2837',
+                 '-platform','MacOSX','-d',path,'-s',conf,'-m',src/'config','DEVELOPMENT'], path, e)
+            s = (path/'Makefile').read_text()
+            check('bcopy.o: $(SOURCE_DIR)/osfmk/arm64/bcopy.s' in s, 'Missing control')
+            return [name for name in MISSING if name in s]
+          GROUPS = dict(osfmk='status.o pmap.o vm_shared_region.o vm_shared_region_pager.o machine_routines.o vm_map.o', bsd='sysctl.o')
+          def focus(src, cmd):
+            def change(f, old, new):
+              s = f.read_text()
+              check(s.count(old)==1, 'focus version')
+              with f.open('w') as out: out.write(s.replace(old, new))
+            change(src/'Makefile', 'COMP_SUBDIRS_ARM64 = $(ALL_SUBDIRS)', 'COMP_SUBDIRS_ARM64 = bsd osfmk')
+            for sub, targets in GROUPS.items():
+              for tail in ('filelist', 'libfilelist'):
+                change(src/sub/'conf/Makefile.template', 'do_all: $(COMPONENT).'+tail, 'do_all: '+targets)
+            f=src/'osfmk/arm/pmap/pmap.c'
+            check(digest(f)=='90312d444fae75ef692106aa0ce755bfcf046395fe39d0c8bda72077d2adb9f0','pmap version')
+            change(f,'#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>',
+                 '#if XNU_MONITOR || CONFIG_SPTM\n#error Wrong profile\n#endif\n'
+                 'extern void sart_bootstrap(void);\n'
+                 'MARK_AS_PMAP_TEXT static void pmap_phys_write_disable(vm_address_t);\n'
+                 'extern const void *ptep_get_iommu(const pt_entry_t *);\n'
+                 'extern void pmap_ppl_lockdown_pages(vm_address_t,vm_size_t,unsigned,bool);\n'
+                 'extern void pmap_ppl_unlockdown_pages(vm_address_t,vm_size_t,unsigned,bool);')
+            check(digest(src/'osfmk/arm64/machine_routines.c')=='a1eb04ef6e17b597fbfedc41ff84558dcda18768fdb4f59f0dda242f9267800e','reserve')
+            check(digest(src/'osfmk/vm/vm_map.c')=='10bcbdaec50dbedc6b8f6d8348c640d773cd506609998825202dfe7f823fa784','vm')
+            rule='static_assert((_COMM_PAGE64_BASE_ADDRESS & ~ARM_TT_L1_OFFMASK) >= MACH_VM_MAX_ADDRESS);'
+            change(f,rule,'#if XNU_TARGET_OS_OSX && defined(XNU_PLATFORM_MacOSX)\n'
+              'static_assert(_COMM_PAGE64_NESTING_SIZE == ARM_TT_L1_OFFMASK+1);\n'
+              'static_assert((_COMM_PAGE64_BASE_ADDRESS & ~ARM_TT_L1_OFFMASK)==_COMM_PAGE64_NESTING_START);\n'
+              'static_assert((_COMM_PAGE64_RO_ADDRESS & ~ARM_TT_L1_OFFMASK)==_COMM_PAGE64_NESTING_START);\n'
+              'static_assert(_COMM_PAGE64_NESTING_START+_COMM_PAGE64_NESTING_SIZE==MACH_VM_MIN_GPU_CARVEOUT_ADDRESS);\n'
+              'static_assert(MACH_VM_MAX_GPU_CARVEOUT_ADDRESS<MACH_VM_MAX_ADDRESS);\n'
+              '#else\n'+rule+'\n#endif')
+            i=next(i for i,s in enumerate(cmd) if s.startswith('CFLAGS_EXTRA='))
+            cmd[i]+=' -DHAS_APPLE_PAC=1 -march=armv8.3-a'
+            cmd.extend(['-k', 'BUILD_WERROR=0'])
+          def prepare_build(root):
+            for name in ('obj', 'sym', 'dst', 'obj/DEVELOPMENT_ARM64_BCM2837', 'obj/SETUP/config'):
+              (root/name).mkdir(parents=True, exist_ok=False)
+          def make_args(root, sdk):
+            private = sdk/'System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders'
+            dirs = [sdk/'usr/local/include/kernel', sdk/'usr/local/include/iBoot',
+                private/'AppleFeatures', private/'platform']
+            extra = root/'ksdk/usr/local/include'
+            def flags(paths):
+              return ' '.join('-I'+str(p) for p in paths if p.is_dir())
+            return ['make', 'build', 'SDKROOT=iphoneos', 'HOST_SDKROOT=macosx',
+                'SDKVERSION=27.0', 'PLATFORM_FOR_CONFIG=MacOSX', 'ARCH_CONFIGS=ARM64',
+                'INCFLAGS_SDK='+flags([extra/'kernel', extra]+dirs[:3]),
+                'INCFLAGS_PLATFORM='+flags(dirs[3:]+[extra/'platform']),
+                'KERNEL_SDKROOT='+str(root/'ksdk'), 'ARM64_LARGE_MEMORY=0',
+                'ARM64_LINK_ADDR=0xfffffff007004000', 'ARM64_PLKSEG_ADDR=0xfffffff004004000',
+                'CFLAGS_EXTRA=-Wno-error=reserved-identifier',
+                'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',
+                'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=DEVELOPMENT',
+                'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
+                'KERNEL_BUILDS_IN_PARALLEL=1', 'BUILD_LTO=0', 'MAKEJOBS=-j2', '-j2',
+                'OBJROOT='+str(root/'obj'), 'DSTROOT='+str(root/'dst'), 'SYMROOT='+str(root/'sym')]
+          def check_rules(target, report):
+            paths = sorted(target.rglob('Makefile'))
+            found = [p for p in paths if 'osfmk' in p.parts and
+                 'bcopy.o: $(SOURCE_DIR)/osfmk/arm64/bcopy.s' in p.read_text(errors='ignore')]
+            report['rule_files'] = [str(p.relative_to(target)) for p in found]
+            report['machine_rules_generated'] = len(found) == 1
+            report['missing_rules'] = {n: any(n in p.read_text(errors='ignore') for p in paths) for n in MISSING}
+          def verify_macho(path, filetype):
+            data = path.read_bytes()
+            check(len(data) >= 32, 'Truncated Mach-O header')
+            magic, cpu, sub, kind, count, size, flags, _ = struct.unpack_from('<8I', data)
+            check((magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, filetype),
+                'Not the requested arm64e Mach-O type')
+            off, end, versions, executable = 32, 32 + size, [], False
+            check(end <= len(data) and 0 < count <= size // 8, 'Invalid Mach-O commands')
+            for _ in range(count):
+              cmd, n = struct.unpack_from('<II', data, off)
+              check(n >= 8 and n % 8 == 0 and off + n <= end, 'Invalid load command length')
+              if cmd == 0x32:
+                check(n >= 24, 'Truncated deployment command')
+                versions.append(struct.unpack_from('<II', data, off + 8))
+              elif cmd == 0x19:
+                check(n >= 72, 'Truncated segment')
+                pos, length, _, initial, nsects = struct.unpack_from('<QQiiI', data, off + 40)
+                check(72 + nsects * 80 <= n and pos + length <= len(data), 'Segment bounds')
+                if initial & 4 and length:
+                  for i in range(nsects):
+                    j = off + 72 + 80*i
+                    name = data[j:j+16].rstrip(b'\0')
+                    nbytes, start = struct.unpack_from('<QI', data, j+40)
+                    if name == b'__text' and nbytes and pos <= start and start+nbytes <= pos+length:
+                      executable = True
+              off += n
+            check(off == end and versions == [(2, 27 << 16)], 'Expected iOS 27.0 deployment')
+            if filetype == 2:
+              check(executable and b'Darwin Kernel Version ' in data, 'No XNU executable evidence')
+            return {'sha256': digest(path), 'bytes': len(data), 'target': TARGET, 'filetype': kind}
+          def inspect_result(root, status):
+            check(status == 0, f'XNU make failed with status {status}')
+            candidates = [p for p in (root/'obj').rglob(TITLE)
+                    if p.is_file() and not p.is_symlink() and '.dSYM' not in str(p)]
+            check(len(candidates) == 1, f'Expected one fresh kernel in OBJROOT, found {len(candidates)}')
+            return verify_macho(candidates[0], 2)
+          def diagnostics(src, root, env, report):
+            headers = ('IOKit/coreanalytics/CoreAnalyticsHub.h','IOKit/graphics/IOFramebuffer.h',
+                   'IOKit/hid/IOHIDEventTypes.h','IOKit/hid/IOHIDDevice.h','IOKit/IOSurface/IOSurface.h','arm64/ppl/sart.h')
+            found = {}
+            for sdk in ('macosx', 'iphoneos'):
+              path = Path(execute(['xcrun', '--sdk', sdk, '--show-sdk-path'], root, env))
+              if sdk == 'iphoneos':
+                iphone = path
+              roots = [path/'usr/local/include/kernel', path/'usr/include',
+                   path/'System/Library/Frameworks/Kernel.framework/Headers',
+                   path/'System/Library/Frameworks/Kernel.framework/PrivateHeaders']
+              found[sdk] = {h: any((folder/h).is_file() for folder in roots) for h in headers}
+            report['sdk_header_paths'] = found
+            report['source_paths'] = {h: any((src/folder/h).is_file() for folder in
+                          ('EXTERNAL_HEADERS', 'osfmk', 'libkern', 'bsd')) for h in headers}
+            config = root / 'config-probe.cpp'
+            config.write_text('#include <ptrauth.h>\n'
+                      'struct R { void *__ptrauth(ptrauth_key_process_independent_data, 1, '
+                      'ptrauth_string_discriminator("probe"), "authenticates-null-values") value; };\n'
+                      'void *read_field(R *item) { return item->value; }\n')
+            proc = subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang++', '-target', TARGET,
+                         '-ffreestanding', '-std=gnu++17', '-c', config, '-o', root/'config-probe.o'],
+                        cwd=root, env=env, timeout=60, capture_output=True, text=True)
+            report['qualifier_probe_exit'] = proc.returncode
+            if proc.returncode:
+              for line in proc.stderr.splitlines()[:4]:
+                print('  |', line[:320])
+            else:
+              report['qualifier_probe'] = verify_macho(root/'config-probe.o', 1)
+            print('Preflight', json.dumps(report), flush=True)
+            return iphone
           def run(root, env, report):
-              report['host'] = platform.machine()
-              check(platform.system() == 'Darwin' and report['host'] == 'x86_64', 'Intel Mac required')
-              report['free_gib'] = shutil.disk_usage(root).free // (1 << 30)
-              report['macos'] = execute(['sw_vers', '-productVersion'], root, env)
-              report['xcode'] = execute(['xcodebuild', '-version'], root, env)
-              check(report['xcode'].startswith('Xcode 26.6'), 'Xcode 26.6 required')
-              for sdk in ('macosx', 'iphoneos'):
-                  version = execute(['xcrun', '--sdk', sdk, '--show-sdk-version'], root, env)
-                  report[sdk] = version
-                  check(version.split('.')[0] == '26', 'Unmatched SDK: ' + sdk)
-              report['kdk_count'] = len(list(Path('/Library/Developer/KDKs').glob('*.kdk')))
-              report['tools'] = {n: bool(shutil.which(n, path=env['PATH'])) for n in
-                                 ('codesign', 'xcrun', 'make', 'bison', 'flex', 'unifdef', 'tcsh', 'perl')}
-              print('Toolchain', json.dumps(report), flush=True)
-              src, av = stage(root, env)
-              report['sources_verified'] = True
-              report['missing_in_source'] = [n for n in MISSING if not (src/'osfmk/arm64'/n).exists()]
-              env['XNU_AVAILABILITY_PL'] = str(av)
-              check(execute(['xcrun', '--sdk', 'iphoneos', '--find', 'clang'], root, env), 'Missing clang')
-              probe = root / 'sample.c'
-              probe.write_text('int xnu_compile_check(void) { return 1; }\n')
-              execute(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', TARGET, '-ffreestanding',
-                       '-c', probe, '-o', root/'sample.o'], root, env)
-              report['compiler_probe'] = verify_macho(root/'sample.o', 1)
-              sdk = diagnostics(src, root, env, report)
-              try:
-                  report['logging_library'] = logging_library(src, root, sdk, env)
-              except (RuntimeError, subprocess.SubprocessError) as exc:
-                  report['logging_error'] = str(exc)[:200]
-              command = make_args(root, sdk)
-              focus(src, command)
-              report['scope'] = 'Hardware PAuth, unresolved PMAP imports, objects only'
-              report['focus_objects'] = {}
-              report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
-              prepare_build(root)
-              log = root / 'make.log'
-              print('Starting Apple XNU build', flush=True)
-              report['public_header_count'] = len(list((root/'ksdk/usr/local/include/kernel/TrustCache').glob('*.h')))
-              target = root/'obj/DEVELOPMENT_ARM64_BCM2837'
-              print('Prepared', json.dumps(report), flush=True)
-              with log.open('w') as writer:
-                  build = subprocess.Popen(command, cwd=src, env=env, stdout=writer,
-                                           stderr=subprocess.STDOUT, start_new_session=True)
-                  for minute in range(1, 31):
-                      try:
-                          report['make_exit'] = build.wait(timeout=60)
-                          break
-                      except subprocess.TimeoutExpired:
-                          check_rules(target, report)
-                          report['objects_so_far'] = sum(1 for p in target.rglob('*')
-                                                         if p.suffix in ('.o', '.cpo') and p.is_file())
-                          print('Minute', minute, 'objects', report['objects_so_far'],
-                                'rules', report['rule_files'], report['missing_rules'], flush=True)
-                  else:
-                      if build.poll() is None:
-                          os.killpg(build.pid, signal.SIGTERM)
-                          try:
-                              build.wait(timeout=12)
-                          except subprocess.TimeoutExpired:
-                              os.killpg(build.pid, signal.SIGKILL)
-                              build.wait(timeout=10)
-                      report.update(make_exit=124, timeout=True)
-              objects = [p for p in target.rglob('*') if p.suffix in ('.o', '.cpo') and p.is_file()]
-              check_rules(target, report)
-              report['target_objects'] = len(objects)
-              report['arm64e_objects'] = 0
-              for path in objects:
-                  with path.open('rb') as f:
-                      h = f.read(16)
-                  if len(h) == 16:
-                      magic, cpu, sub, kind = struct.unpack('<4I', h)
-                      if (magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, 1):
-                          report['arm64e_objects'] += 1
-                          if path.name in ' '.join(GROUPS.values()).split():
-                              report['focus_objects'][path.name] = verify_macho(path, 1)
-              report['other_objects'] = report['target_objects'] - report['arm64e_objects']
-              tool = root/'obj/SETUP/config/config'
-              report['config_signed'] = tool.is_file() and subprocess.run(
-                  ['codesign', '--verify', '--strict', tool], cwd=root, env=env, capture_output=True).returncode == 0
-              with log.open(errors='replace') as reader:
-                  from collections import deque
-                  tail, errors, headers = deque(maxlen=10), {}, set()
-                  for line in reader:
-                      line = line.rstrip().replace(str(root), '<build>')
-                      tail.append(line[-450:])
-                      name = re.search(r"fatal error: '([^']+)' file not found", line)
-                      if name:
-                          headers.add(name[1][:120])
-                      hit = re.search(r'error:|No rule to make|not found|No such file|Undefined symbols', line, re.I)
-                      if hit:
-                          errors.setdefault(line[hit.start():][:200], line[-450:])
-                  report['unique_diagnostics'] = len(errors)
-                  report['missing_headers'] = sorted(headers)[:40]
-                  report['missing_sources_in_errors'] = [n for n in MISSING if any(n in e for e in errors)]
-                  for line in list(errors.values())[:60] + list(tail):
-                      print('  |', line)
-              if report['config_signed']:
-                  report['independent_amcc_rules'] = control(src, root, env)
-                  check(not report['independent_amcc_rules'], 'AMCC mismatch')
-              check(report['config_signed'] and report['machine_rules_generated'] and
-                    not any(report['missing_rules'].values()),'Machine config')
-              check(set(report['focus_objects'])==set(' '.join(GROUPS.values()).split()),'Incomplete object set')
-              check(report['make_exit']==0,'Other make errors')
-              check(report['qualifier_probe_exit'] == 0, 'Compiler extension check failed')
+            report['host'] = platform.machine()
+            check(platform.system() == 'Darwin' and report['host'] == 'x86_64', 'Intel Mac required')
+            report['free_gib'] = shutil.disk_usage(root).free // (1 << 30)
+            report['macos'] = execute(['sw_vers', '-productVersion'], root, env)
+            report['xcode'] = execute(['xcodebuild', '-version'], root, env)
+            check(report['xcode'].startswith('Xcode 26.6'), 'Xcode 26.6 required')
+            for sdk in ('macosx', 'iphoneos'):
+              version = execute(['xcrun', '--sdk', sdk, '--show-sdk-version'], root, env)
+              report[sdk] = version
+              check(version.split('.')[0] == '26', 'Unmatched SDK: ' + sdk)
+            report['kdk_count'] = len(list(Path('/Library/Developer/KDKs').glob('*.kdk')))
+            report['tools'] = {n: bool(shutil.which(n, path=env['PATH'])) for n in
+                       ('codesign', 'xcrun', 'make', 'bison', 'flex', 'unifdef', 'tcsh', 'perl')}
+            print('Toolchain', json.dumps(report), flush=True)
+            src, av = stage(root, env)
+            report['sources_verified'] = True
+            report['missing_in_source'] = [n for n in MISSING if not (src/'osfmk/arm64'/n).exists()]
+            env['XNU_AVAILABILITY_PL'] = str(av)
+            check(execute(['xcrun', '--sdk', 'iphoneos', '--find', 'clang'], root, env), 'Missing clang')
+            probe = root / 'sample.c'
+            probe.write_text('int xnu_compile_check(void) { return 1; }\n')
+            execute(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', TARGET, '-ffreestanding',
+                 '-c', probe, '-o', root/'sample.o'], root, env)
+            report['compiler_probe'] = verify_macho(root/'sample.o', 1)
+            sdk = diagnostics(src, root, env, report)
+            try:
+              report['logging_library'] = logging_library(src, root, sdk, env)
+            except (RuntimeError, subprocess.SubprocessError) as exc:
+              report['logging_error'] = str(exc)[:200]
+            command = make_args(root, sdk)
+            focus(src, command)
+            report['scope'] = 'Hardware PAuth, unresolved PMAP imports, objects only'
+            report['focus_objects'] = {}
+            report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
+            prepare_build(root)
+            log = root / 'make.log'
+            print('Starting Apple XNU build', flush=True)
+            report['public_header_count'] = len(list((root/'ksdk/usr/local/include/kernel/TrustCache').glob('*.h')))
+            target = root/'obj/DEVELOPMENT_ARM64_BCM2837'
+            print('Prepared', json.dumps(report), flush=True)
+            with log.open('w') as writer:
+              build = subprocess.Popen(command, cwd=src, env=env, stdout=writer,
+                           stderr=subprocess.STDOUT, start_new_session=True)
+              for minute in range(1, 31):
+                try:
+                  report['make_exit'] = build.wait(timeout=60)
+                  break
+                except subprocess.TimeoutExpired:
+                  check_rules(target, report)
+                  report['objects_so_far'] = sum(1 for p in target.rglob('*')
+                                   if p.suffix in ('.o', '.cpo') and p.is_file())
+                  print('Minute', minute, 'objects', report['objects_so_far'],
+                      'rules', report['rule_files'], report['missing_rules'], flush=True)
+              else:
+                if build.poll() is None:
+                  os.killpg(build.pid, signal.SIGTERM)
+                  try:
+                    build.wait(timeout=12)
+                  except subprocess.TimeoutExpired:
+                    os.killpg(build.pid, signal.SIGKILL)
+                    build.wait(timeout=10)
+                report.update(make_exit=124, timeout=True)
+            objects = [p for p in target.rglob('*') if p.suffix in ('.o', '.cpo') and p.is_file()]
+            check_rules(target, report)
+            report['target_objects'] = len(objects)
+            report['arm64e_objects'] = 0
+            for path in objects:
+              with path.open('rb') as f:
+                h = f.read(16)
+              if len(h) == 16:
+                magic, cpu, sub, kind = struct.unpack('<4I', h)
+                if (magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, 1):
+                  report['arm64e_objects'] += 1
+                  if path.name in ' '.join(GROUPS.values()).split():
+                    report['focus_objects'][path.name] = verify_macho(path, 1)
+            report['other_objects'] = report['target_objects'] - report['arm64e_objects']
+            tool = root/'obj/SETUP/config/config'
+            report['config_signed'] = tool.is_file() and subprocess.run(
+              ['codesign', '--verify', '--strict', tool], cwd=root, env=env, capture_output=True).returncode == 0
+            with log.open(errors='replace') as reader:
+              from collections import deque
+              tail, errors, headers = deque(maxlen=10), {}, set()
+              for line in reader:
+                line = line.rstrip().replace(str(root), '<build>')
+                tail.append(line[-450:])
+                name = re.search(r"fatal error: '([^']+)' file not found", line)
+                if name:
+                  headers.add(name[1][:120])
+                hit = re.search(r'error:|No rule to make|not found|No such file|Undefined symbols', line, re.I)
+                if hit:
+                  errors.setdefault(line[hit.start():][:200], line[-450:])
+              report['unique_diagnostics'] = len(errors)
+              report['missing_headers'] = sorted(headers)[:40]
+              report['missing_sources_in_errors'] = [n for n in MISSING if any(n in e for e in errors)]
+              for line in list(errors.values())[:60] + list(tail):
+                print('  |', line)
+            if report['config_signed']:
+              report['independent_amcc_rules'] = control(src, root, env)
+              check(not report['independent_amcc_rules'], 'AMCC mismatch')
+            check(report['config_signed'] and report['machine_rules_generated'] and
+                not any(report['missing_rules'].values()),'Machine config')
+            check(set(report['focus_objects'])==set(' '.join(GROUPS.values()).split()),'Incomplete object set')
+            check(report['make_exit']==0,'Other make errors')
+            check(report['qualifier_probe_exit'] == 0, 'Compiler extension check failed')
           def main():
-              summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
-              report = {'reference_kernel_linked': False, 'device_tested': False,
-                        'scope': 'BCM2837'}
-              try:
-                  env = {k: os.environ[k] for k in ('HOME', 'PATH', 'TMPDIR', 'DEVELOPER_DIR') if k in os.environ}
-                  env['LC_ALL'] = 'C'
-                  with tempfile.TemporaryDirectory(prefix='xnu-', dir=os.environ['RUNNER_TEMP']) as folder:
-                      run(Path(folder), env, report)
-              finally:
-                  output = json.dumps(report, indent=2, sort_keys=True)
-                  print(output, flush=True)
-                  with summary.open('a') as writer:
-                      writer.write('## Apple XNU reference build\n\n~~~json\n' + output + '\n~~~\n')
+            summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
+            report = {'reference_kernel_linked': False, 'device_tested': False,
+                  'scope': 'BCM2837'}
+            try:
+              env = {k: os.environ[k] for k in ('HOME', 'PATH', 'TMPDIR', 'DEVELOPER_DIR') if k in os.environ}
+              env['LC_ALL'] = 'C'
+              with tempfile.TemporaryDirectory(prefix='xnu-', dir=os.environ['RUNNER_TEMP']) as folder:
+                run(Path(folder), env, report)
+            finally:
+              output = json.dumps(report, indent=2, sort_keys=True)
+              print(output, flush=True)
+              with summary.open('a') as writer:
+                writer.write('## Apple XNU reference build\n\n~~~json\n' + output + '\n~~~\n')
           if __name__ == '__main__':
-              main()
+            main()
           PY
