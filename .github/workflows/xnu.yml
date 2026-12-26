@@ -11,7 +11,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
-      - name: Compile five objects and two VM providers
+      - name: Compile and partially link seven objects only
         shell: bash
         run: |
           set -euo pipefail
@@ -28,24 +28,25 @@ jobs:
           import subprocess
           import tempfile
           U = 'https://raw.githubusercontent.com/UniXNU/UniXNU/0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff/'
+          P=U+'patches/xnu-12377/'
           ASSETS = {
             'public-headers.tgz': ['https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/aca3beaa3dfbd42498b42c5e5ce20a938e6554e5', 'b1715dd64ba8b1c7a06211ae7be50fa60aaacac45713d5f45491b281aa37dc14'],
             'xnu.tgz': ['https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/ac9718fb1af618d5ce8678d0dc6e8a58f252216f', '577f4a220304296332e28c802779e7b5e6a27a46812315aacf61c0269a03e12a'],
             'availability.tgz': ['https://codeload.github.com/apple-oss-distributions/AvailabilityVersions/tar.gz/933f9360f1b70dfbda5548386a3d65e0358b4f7d', '471876411d4a01b2f69236cb6d915fcd8d7cb1c1a6190efa2c76edad6cdb1ef1'],
-            'bcm2837-machine-config.patch': [U + 'patches/xnu-12377/bcm2837-machine-config.patch', 'aee609b3a399a34aecd1fdff8a96622ab520b531bc981a9bd8e1f45c458e3adf'],
+            'bcm2837-machine-config.patch': [P+'bcm2837-machine-config.patch', 'aee609b3a399a34aecd1fdff8a96622ab520b531bc981a9bd8e1f45c458e3adf'],
             'macos-machine-config.patch': [U + 'profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-machine-config.patch', '742dcded530a5ea7fa73e74959b5d0e42186c94776312cec90872a334a7c7362'],
-            'no-apple-cpu-counters.patch': [U + 'patches/xnu-12377/no-apple-cpu-counters.patch', '3d1a22541d38519be6fac6e9ef5b795d35bcfba2cfb4181e0dce1d0fa3ec75df'],
-            'local-availability.patch': [U + 'patches/xnu-12377/local-availability.patch', 'fc43703425115c82a3bdde8621053dd32de1a525e3764b365f5aacfe11897e26'],
+            'no-apple-cpu-counters.patch': [P+'no-apple-cpu-counters.patch', '3d1a22541d38519be6fac6e9ef5b795d35bcfba2cfb4181e0dce1d0fa3ec75df'],
+            'local-availability.patch': [P+'local-availability.patch', 'fc43703425115c82a3bdde8621053dd32de1a525e3764b365f5aacfe11897e26'],
             'libplatform.tgz': ['https://codeload.github.com/apple-oss-distributions/libplatform/tar.gz/b7ed7cf5cf7dd12b98672435db2225a860f199d8', '3a97539c061b1696c5b27bb887f75364518e1a21f75c2e3d22c95f628e1a4e92'],
             'libdispatch.tgz': ['https://codeload.github.com/apple-oss-distributions/libdispatch/tar.gz/701f4d1a24ae9c6863901bbbb22624b7d1b87321', 'ec62694a01efffb87cce7e66ee448a0f005b1a133eacb4237243bb0d25d4f429'],
-            'apple-only-cpu-tunables.patch': [U + 'patches/xnu-12377/apple-only-cpu-tunables.patch', '3e639e6549c6fc56599d95c4a84ae5ee6123628108ece5976c30e65c19659dee'],
-            'kernel-sdk-root.patch': [U + 'patches/xnu-12377/kernel-sdk-root.patch', 'ce6eb317c60db1a5a4e9411029bd014bdc691364ea5ce57ec205faf00cff61ea'],
-            'source-machine-layer.patch': [U + 'patches/xnu-12377/source-machine-layer.patch', '5aa6607f97c3f823a94dd67df7cf14a0c2a27cfa435513ab29bc7a33f9bda500'],
-            'apple-only-core-type.patch': [U + 'patches/xnu-12377/apple-only-core-type.patch', '78c2bd61a204ae682f878bc498d98cd0b7bec4ff56ef9eb69e3b036fdd1aaf7e'],
-            'optional-kernel-support-archive.patch': [U + 'patches/xnu-12377/optional-kernel-support-archive.patch', 'f344edb0abb74082aa382ac902e0dec1045b3d501981a0e0aa8776f77fd82786'],
+            'apple-only-cpu-tunables.patch': [P+'apple-only-cpu-tunables.patch', '3e639e6549c6fc56599d95c4a84ae5ee6123628108ece5976c30e65c19659dee'],
+            'kernel-sdk-root.patch': [P+'kernel-sdk-root.patch', 'ce6eb317c60db1a5a4e9411029bd014bdc691364ea5ce57ec205faf00cff61ea'],
+            'source-machine-layer.patch': [P+'source-machine-layer.patch', '5aa6607f97c3f823a94dd67df7cf14a0c2a27cfa435513ab29bc7a33f9bda500'],
+            'apple-only-core-type.patch': [P+'apple-only-core-type.patch', '78c2bd61a204ae682f878bc498d98cd0b7bec4ff56ef9eb69e3b036fdd1aaf7e'],
+            'optional-kernel-support-archive.patch': [P+'optional-kernel-support-archive.patch', 'f344edb0abb74082aa382ac902e0dec1045b3d501981a0e0aa8776f77fd82786'],
             'macos-target-kernel.patch': [U + 'profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-target-kernel.patch', 'f182317b88d22160938c605582655a4b396a29064cb8e0eebf806c94881c0f64'],
-            'public-entitlements-header.patch': [U + 'patches/xnu-12377/public-entitlements-header.patch', '132dd15ce3fc31dbe175c2fcf1d9cebcd42559cc1d97391ce2bd11122ffb652b'],
-            'public-entitlements-v2-header.patch': [U + 'patches/xnu-12377/public-entitlements-v2-header.patch', '3646aa669c4126b715f5b3504ec6f641a38d15399addbc67ab47308d35245e1c'],
+            'public-entitlements-header.patch': [P+'public-entitlements-header.patch', '132dd15ce3fc31dbe175c2fcf1d9cebcd42559cc1d97391ce2bd11122ffb652b'],
+            'public-entitlements-v2-header.patch': [P+'public-entitlements-v2-header.patch', '3646aa669c4126b715f5b3504ec6f641a38d15399addbc67ab47308d35245e1c'],
           }
           XNU = 'xnu-ac9718fb1af618d5ce8678d0dc6e8a58f252216f'
           AV = 'AvailabilityVersions-933f9360f1b70dfbda5548386a3d65e0358b4f7d'
@@ -192,6 +193,10 @@ jobs:
             for sub, targets in GROUPS.items():
               for tail in ('filelist', 'libfilelist'):
                 change(src/sub/'conf/Makefile.template', 'do_all: $(COMPONENT).'+tail, 'do_all: '+targets)
+            for t in ('do_build_kernel','do_build_kernel_dSYM'):
+              change(src/'makedefs/MakeInc.kernel','do_build_all:: '+t+'\n',
+                     'ifneq ($(FOCUS),1)\ndo_build_all:: '+t+'\nendif\n')
+            cmd.append('FOCUS=1')
             f=src/'osfmk/arm/pmap/pmap.c'
             check(digest(f)=='90312d444fae75ef692106aa0ce755bfcf046395fe39d0c8bda72077d2adb9f0','pmap version')
             change(f,'#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>',
@@ -414,6 +419,11 @@ jobs:
                 not any(report['missing_rules'].values()),'Machine config')
             check(set(report['focus_objects'])==set(' '.join(GROUPS.values()).split()),'Incomplete object set')
             check(report['make_exit']==0,'Other make errors')
+            files=[p for p in objects if p.name in report['focus_objects']]
+            check(len(files)==7,'Object set')
+            obj=root/'subset.o'
+            execute(['xcrun','ld','-r','-arch','arm64e','-platform_version','ios','27.0','27.0','-o',obj,*files],root,env)
+            report['partial_only']=verify_macho(obj,1)
             check(report['qualifier_probe_exit'] == 0, 'Compiler extension check failed')
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
