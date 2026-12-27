@@ -976,6 +976,41 @@ jobs:
             result=dict(count=len(control),signature=hashlib.sha256(json.dumps(control,sort_keys=True).encode()).hexdigest(),
                   sources={f.stem:digest(f) for f in sources},osmemory=provider_pairs(memory),guards=arch)
             return sorted(sources),result
+          def display_declarations(archive,d):
+            import tarfile
+            check(digest(archive)==ASSETS['xnu.tgz'][1],'Incorrect release for display declarations')
+            with tarfile.open(archive,'r:gz') as t:
+              def get(p):
+                s=t.extractfile(XNU+'/'+p).read()
+                return s.decode()
+              cpu=get('osfmk/arm/cpu_number.h')
+              types=get('osfmk/mach/vm_types.h')
+              power=get('iokit/IOKit/IOHibernatePrivate.h')
+              ah=get('iokit/IOKit/assert.h')
+            def one(regex,s):
+              matches=re.findall(regex,s,re.M)
+              check(len(matches)==1,'Unexpected declaration '+regex)
+              return matches[0]
+            lines=[]
+            for name in ['State','PreviewActive','PreviewBuffer','Options','GfxStatus']:
+              key='kIOHibernate'+name+'Key'
+              value=one('^#define[ \t]+'+key+r'[ \t]+"[^"\n]+"',power)
+              lines+=['#ifndef '+key,value,'#endif']
+            for name in ['StateWakingFromHibernate','OptionDarkWake']:
+              value=one(r'^[ \t]*(kIOHibernate'+name+r'[ \t]*=[ \t]*(?:0x[\dA-Fa-f]+|\d+))\b',power)
+              lines.append('enum { '+value+' };')
+            cpu_proto=one(r'^extern[ \t]+int[ \t]+cpu_number\(void\);',cpu)
+            pointer=one(r'^typedef struct pmap[ \t]+\*pmap_t;',types)
+            headers={'PublicDisplayTypes.h':pointer,'machine/cpu_number.h':cpu_proto,
+                     'IOKit/IOHibernatePrivate.h':'\n'.join(lines),'IOKit/assert.h':ah}
+            hashes={}
+            for k,v in headers.items():
+              path=d/k
+              check(not path.exists() and path.resolve().is_relative_to(d.resolve()),'Preexisting display declarations')
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(('#pragma once\n'+v+'\n').encode())
+              hashes[k]=digest(path)
+            return hashes
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1282,7 +1317,9 @@ jobs:
             graphics=report['graphics']=dict(manifest=checks)
             labels={'GMetric':'GMetricsRecorder','GTrace':'GTraceBuffer','osmemory':'OSSharedWeakCounter',
                     'IODisplayWranglerUserClients':'IOAccelerationUserClient'}
-            for group,prefix in [('SDKDisplay','-idirafter'),('SourceDisplay','-I')]:
+            keys=root/'DisplayAPI'
+            graphics['types']=display_declarations(root/'xnu.tgz',keys)
+            for group,prefix in [('DisplaySDK','-idirafter'),('DisplayHeaders','-I')]:
               bundle=graphics[group]=dict(files={})
               objs=[]
               for src in files:
@@ -1293,6 +1330,9 @@ jobs:
                 key=group+src.stem
                 opts=[*cxx,'-I',root/'clocks','-include',root/'clocks/libkern/OSBase.h',
                       *[arg for path in dirs for arg in (prefix,path)],'-idirafter',gfxDir,'-idirafter',root/'more']
+                opts+=['-I',keys,'-include',keys/'PublicDisplayTypes.h']
+                if src.stem in ('GTrace','GMetric'):
+                  opts+=['-DGTRACE_IMPL=1','-DIOG_GMETRIC=1','-D_KERNEL_=1']
                 output=compile_file(key,src,opts)
                 if not output:continue
                 obj=root/(key+'.o')
