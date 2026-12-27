@@ -1,6 +1,15 @@
 name: XNU arm64e compile check
 "on":
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Choose the public build to check
+        type: choice
+        required: true
+        default: interfaces
+        options:
+          - interfaces
+          - xnu
 permissions: {}
 concurrency:
   group: public-xnu-compile
@@ -11,7 +20,9 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 75
     steps:
-      - name: XNU macOS component lists and strict link
+      - name: Check the selected kernel build
+        env:
+          PUBLIC_SCOPE: ${{ inputs.scope }}
         shell: bash
         run: |
           set -euo pipefail
@@ -465,6 +476,153 @@ jobs:
             check(not report.get('logging_error'),'Logging library build failed')
             report['kernel'] = inspect_result(root,report['make_exit'])
             report['reference_kernel_linked']=True
+          HID_REV='e31e90a24c27ad6cbe981650d12a1a4124065b03'
+          HID_PIN='4baad8d6312a2a47f9c9d91e048076f7f623f5bba308f4fa41b0e289a8839cf8'
+          def extract_parser(source,dest):
+            import tarfile
+            check(digest(source)==HID_PIN,'Unrecognized IOHIDFamily')
+            prefix='IOHIDFamily-'+HID_REV+'/'
+            aux=['IOHIDFamily/IOHIDDescriptorParserPrivate.h','IOHIDFamily/IOHIDUsageTables.h',
+                 'IOHIDSystem/IOKit/hidsystem/IOHIDDescriptorParser.h']
+            dest.mkdir()
+            items={}
+            with tarfile.open(source,'r:gz') as t:
+              for info in t:
+                if not info.isfile(): continue
+                check(info.name.startswith(prefix),'Unexpected archive root')
+                rel=info.name[len(prefix):]
+                if rel not in aux and not re.fullmatch('IOHIDSystem/IOHIDDescriptorParser/HID[A-Za-z0-9_]+[.][ch]',rel):
+                  continue
+                name=Path(rel).name
+                check(0<info.size<1000000 and name not in items,'Unexpected parser member')
+                blob=t.extractfile(info).read()
+                check(len(blob)==info.size,'Incomplete parser input')
+                (dest/name).write_bytes(blob)
+                items[name]=digest(dest/name)
+            files=sorted(dest.glob('*.c'))
+            check(len(files)==36 and len(items)==41 and all(Path(a).name in items for a in aux),'Unexpected parser set')
+            return files,hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()
+          def unsigned_decode(src):
+            check(digest(src)=='24658436cd2957128bac0b424d1743be04f73f266ac63653cdbac29565469b38','Unexpected HIDNextItem')
+            x=src.read_bytes()
+            for a,b in [(b'(iByte << (i * 8))',b'((UInt32)iByte << (i * 8))'),
+                        (b'(0xFF << ((i++) * 8))',b'(0xFFu << ((i++) * 8))')]:
+              check(x.count(a)==1,'Shift site changed')
+              x=x.replace(a,b)
+            src.write_bytes(x)
+            return digest(src)
+          def sdk_headers(kh):
+            names=('kHIDPage_AppleVendor kHIDPage_AppleVendorBattery kHIDPage_AppleVendorUARP '
+                   'kHIDUsage_AppleVendorUARP_Input kHIDUsage_AppleVendor_Message kHIDUsage_AppleVendor_MultipleInterfaces '
+                   'kHIDUsage_AppleVendor_Payload kIOHIDDKStartKey kIOHIDDeviceForceInterfaceRematchKey '
+                   'kIOHIDDeviceMessagePropertyUpdateKeys kIOHIDMultipleInterfaceEnabledKey kIOHIDPropagatePropertyKeys '
+                   'kIOHIDRegisterServiceKey kIOHIDSpatialBluetoothAccessoryKey kIOHIDSupportsIOFastPathKey '
+                   'kIOHIDSupportsInputTopology kServerAckProtocolGraphicsTypesRev IODWBuiltinPanelPower_t '
+                   'IODW_BUILTIN_PANEL_POWER_VERSION DBG_IOG_ASYNC_WORK ABLTRACE_RAW gTraceData agdcTraceData '
+                   'ml_device_is_prod_fused ml_enable_monitor ptep_get_iommu sart_bootstrap').split()
+            counts={n:0 for n in names}
+            pattern=re.compile(rb'\b(?:'+b'|'.join(n.encode() for n in names)+rb')\b')
+            headers=sorted(kh.rglob('*.h'))
+            for path in headers:
+              if not path.is_file():continue
+              for k in set(pattern.findall(path.read_bytes())):
+                counts[k.decode()]+=1
+            return dict(header_count=len(headers),names=len(names),matches={k:v for k,v in counts.items() if v})
+          def sdk_class(name,hdr):
+            check(re.fullmatch('IO[A-Za-z0-9]+',name) and re.fullmatch('IOKit/[A-Za-z0-9/]+[.]h',hdr),'Header name')
+            return ('#include <'+hdr+'>\nclass FrameworkCheck : public '+name+' {\n'
+                    'public:\n  virtual unsigned interfaceBytes() const;\n};\n'
+                    'unsigned FrameworkCheck::interfaceBytes() const {return sizeof('+name+');}\n')
+          def class_facts(text,name):
+            match=re.search("(?m)^Vtable for 'FrameworkCheck' "+r"\((\d+) entries\)\.\n(.*?)(?:\n\n|\Z)",text,re.S)
+            check(match,'Missing SDK class layout: '+name)
+            slots=re.findall(r'^\s*(\d+) \| (.+)$',match[2],re.M)
+            check([int(k) for k,_ in slots]==list(range(int(match[1]))),'Incomplete method list')
+            marker=[i for i,(_,s) in enumerate(slots) if 'FrameworkCheck::interfaceBytes(' in s]
+            check(len(marker)==1,'Missing subclass signature')
+            base=re.search(r'^\s*0 \| class '+name+r'\n.*?\[sizeof=(\d+), dsize=(\d+), align=(\d+),',text,re.S|re.M)
+            check(base,'Missing SDK base size')
+            members=[s for k,s in slots if int(k)!=marker[0]]
+            def signature(data):return hashlib.sha256(('\n'.join(data)+'\n').encode()).hexdigest()
+            # Compare public declarations only. No binary content or addresses are logged.
+            return dict(size=int(base[1]),alignment=int(base[3]),slots=len(members),marker=marker[0],
+                  declared=signature(members),inherited=signature(members[4:]),reserved=sum('_RESERVED' in s for s in members))
+          def sdk_build(root,env,report):
+            report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
+                    kernel_executed=False,classes={},errors={},family=HID_REV)
+            check(platform.system()=='Darwin' and platform.machine()=='x86_64','Requires standard Intel Mac')
+            def run(args,t=120):return execute(args,root,env,t)
+            report['macos']=run(['sw_vers','-productVersion'])
+            report['xcode']=run(['xcodebuild','-version'])
+            report['kdk_count']=len(list(Path('/Library/Developer/KDKs').glob('*.kdk')))
+            xc=['xcrun','--sdk','macosx']
+            sdk=Path(run([*xc,'--show-sdk-path']))
+            report['macosx']=run([*xc,'--show-sdk-version'])
+            check(report['macosx'].split('.')[0]=='26','Unknown SDK')
+            kh=sdk/'System/Library/Frameworks/Kernel.framework/Headers'
+            check(kh.is_dir(),'Missing Kernel.framework')
+            report['sdk_headers']=sdk_headers(kh)
+            resource=Path(run([*xc,'clang','-print-resource-dir']))/'include'
+            flags=[*xc,'clang','-target',TARGET,'-ffreestanding','-mkernel','-fno-common','-fno-builtin','-nostdinc',
+              '-isysroot',sdk,'-isystem',kh,'-isystem',resource,'-idirafter',sdk/'usr/include','-DKERNEL=1',
+              '-Os','-ferror-limit=5','-Werror=return-type','-Werror=uninitialized']
+            def compile_file(key,src,opts):
+              obj=root/(key+'.o')
+              for i in range(2):
+                obj.unlink(missing_ok=True)
+                result=subprocess.run([*flags,*opts,'-c',src,'-o',obj],cwd=root,env=env,capture_output=True,text=True,timeout=120)
+                if result.returncode:
+                  errs=[s.replace(str(root),'<build>').replace(str(sdk),'<sdk>')[:220]
+                        for s in result.stderr.splitlines() if 'error:' in s]
+                  report['errors'][key]=(errs or ['Compiler exit '+str(result.returncode)])[:3]
+                  return None
+                data=mac_header(obj)
+                check(data['subtype']=='0xc0000002','Wrong kernel ABI: '+key)
+                record=(data,result.stderr.count('warning:'))
+                if not i: first=record
+                else:check(record==first,'Nonrepeatable compiler output: '+key)
+              return data,result.stdout,result.stderr.count('warning:')
+            for name,header in [('IOService','IOKit/IOService.h'),('IOHIDDevice','IOKit/hid/IOHIDDevice.h'),
+                                ('IOFramebuffer','IOKit/graphics/IOFramebuffer.h')]:
+              if not (kh/header).is_file():
+                report['errors'][name]=['Header not supplied in public kernel SDK']
+                continue
+              src=root/(name+'.cpp')
+              src.write_text(sdk_class(name,header))
+              x=compile_file(name,src,['-std=gnu++17','-fno-rtti','-fno-exceptions','-Xclang','-fdump-vtable-layouts',
+                                            '-Xclang','-fdump-record-layouts'])
+              if x:
+                report['classes'][name]=dict(object=x[0],header_sha256=digest(kh/header),warnings=x[2])
+                try:report['classes'][name].update(class_facts(x[1],name))
+                except RuntimeError as e:report['errors'][name]=[str(e)]
+            source=root/'public.tgz'
+            run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                 '--max-time','90','-o',source,'https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+HID_REV],300)
+            srcdir=root/'parser'
+            files,report['source_list']=extract_parser(source,srcdir)
+            report['archive']=digest(source)
+            report['modified_decode']=unsigned_decode(srcdir/'HIDNextItem.c')
+            outputs={}
+            warnings=0
+            for f in files:
+              x=compile_file(f.stem,f,['-std=gnu11','-I',srcdir])
+              if x:
+                outputs[f.name]=x[0]['sha256']
+                warnings+=x[2]
+            report.update(compiled=len(outputs),requested=len(files),warnings=warnings,
+               object_manifest=hashlib.sha256(json.dumps(outputs,sort_keys=True).encode()).hexdigest())
+            if len(outputs)==len(files):
+              linked=root/'Parser.o'
+              for i in range(2):
+                linked.unlink(missing_ok=True)
+                run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',
+                     *[root/(f.stem+'.o') for f in files],'-o',linked])
+                info=mac_header(linked)
+                check(info['subtype']=='0xc0000002','Wrong partial object ABI')
+                if not i:first=info
+                else:check(info==first,'Partial link changed')
+              report.update(partial=info,partial_repeat_equal=True)
+            check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
             report = {'reference_kernel_linked': False, 'device_tested': False,
@@ -473,12 +631,14 @@ jobs:
               env = {k: os.environ[k] for k in ('HOME', 'PATH', 'TMPDIR', 'DEVELOPER_DIR') if k in os.environ}
               env['LC_ALL'] = 'C'
               with tempfile.TemporaryDirectory(prefix='xnu-', dir=os.environ['RUNNER_TEMP']) as folder:
-                run(Path(folder), env, report)
+                selected=os.environ['PUBLIC_SCOPE']
+                check(selected in ('interfaces','xnu'),'Unknown build')
+                (sdk_build if selected=='interfaces' else run)(Path(folder), env, report)
             finally:
               output = json.dumps(report, indent=2, sort_keys=True)
               print(output, flush=True)
               with summary.open('a') as writer:
-                writer.write('## Apple XNU reference build\n\n~~~json\n' + output + '\n~~~\n')
+                writer.write('## Public Apple kernel build check\n\n~~~json\n' + output + '\n~~~\n')
           if __name__ == '__main__':
             main()
           PY
