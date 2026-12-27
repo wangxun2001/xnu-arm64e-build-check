@@ -945,6 +945,7 @@ jobs:
               opts=[*cxx,'-DKERNEL_PRIVATE=1','-I',root/'earlier','-I',root/'internal','-I',subset,
                     '-I',subset/'IOKit/hid','-I',subset/'IOKit/hidsystem','-I',subset/'system','-idirafter',root/'more']
               if f.stem=='IOHIDEventServiceUserClient':opts+=['-include',root/'TaskPrototype.h']
+              opts+=['-I',root/'clocks','-include',root/'clocks/libkern/OSBase.h']
               key='Series'+f.stem
               trial=compile_file(key,f,opts)
               item=prior[f.stem]=dict(source=digest(f),compiled=False)
