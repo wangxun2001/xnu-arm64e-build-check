@@ -645,6 +645,44 @@ jobs:
                                    'setProperties','getParentIterator'),'Unexpected public declaration')
               owners.append('::'.join(m.groups()))
             return owners
+          HISTORY='1cbe1e7a5a5a2f300864830e9910a5b74f30d570'
+          HISTORY_PIN='5dada385dc43db25bd9da884e3089a1c271bd0fa995ed6225543718c394d4d1e'
+          def supplement(xnu,hid,history,root):
+            import tarfile
+            files={}
+            def populate(archive,pin,top,names):
+              check(digest(archive)==pin,'Supplemental source checksum')
+              with tarfile.open(archive,'r:gz') as t:
+                for rel,to in names.items():
+                  member=t.getmember(top+'/'+rel)
+                  check(member.isfile() and 0<member.size<400000 and to not in files,'Supplemental header')
+                  target=root/to
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(t.extractfile(member).read())
+                  files[to]=digest(target)
+            populate(history,HISTORY_PIN,'IOHIDFamily-'+HISTORY,{'IOHIDFamily/AppleHIDUsageTables.h':'history/AppleHIDUsageTables.h'})
+            check(files['history/AppleHIDUsageTables.h']=='5702312be48e1647477ccbcc8ba77afdaee88618b381ec2224b41197b0a1a8b4',
+                  'Public usage table')
+            populate(hid,HID_PIN,'IOHIDFamily-'+HID_REV,
+               {'IOHIDSystem/'+name:'more/'+name for name in ['OSStackRetain.h','IOHIDevicePrivateKeys.h','IOHIDPrivate.h']})
+            populate(xnu,ASSETS['xnu.tgz'][1],XNU,{
+              'iokit/IOKit/IOUserClient.h':'internal/IOKit/IOUserClient.h',
+              'iokit/IOKit/IOKitKeysPrivate.h':'more/IOKit/IOKitKeysPrivate.h',
+              'iokit/IOKit/IOKernelReporters.h':'more/IOKit/IOReporter.h',
+              'iokit/IOKit/IOReportTypes.h':'more/IOKit/IOReportTypes.h',
+              'iokit/IOKit/IOKernelReportStructs.h':'more/IOKit/IOKernelReportStructs.h',
+              'libkern/os/refcnt.h':'more/os/refcnt.h',
+              'libkern/os/refcnt_internal.h':'more/os/refcnt_internal.h'})
+            return files
+          def public_pair(src):
+            check(src.stem in ('IOHIDDeviceElementContainer','IOHIDElementContainer'),'Unknown allocation class')
+            data=src.read_bytes()
+            for a,b in [(b'IOMallocType(ExpansionData)',b'IONewZero(ExpansionData, 1)'),
+                  (b'IOFreeType(_reserved, ExpansionData)',b'IOSafeDeleteNULL(_reserved, ExpansionData, 1)')]:
+              check(data.count(a)==1,'Unexpected allocation count')
+              data=data.replace(a,b)
+            src.write_bytes(data)
+            return digest(src)
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -740,21 +778,34 @@ jobs:
               if pub.is_file() and not (kh/name).exists():
                 (availability/name).write_bytes(pub.read_bytes())
                 report['availability_extra']=digest(pub)
+            for name,url in [('xnu.tgz',ASSETS['xnu.tgz'][0]),
+                             ('usage.tgz','https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+HISTORY)]:
+              run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                   '--max-time','180','-o',root/name,url],565)
+            report['supplement']=supplement(root/'xnu.tgz',source,root/'usage.tgz',root)
+            report['allocation_pairs']={}
             cxx=['-std=gnu++17','-fno-rtti','-fno-exceptions']
             for f in cpp:
               base=f.parent
               key='Source'+f.stem
-              opts=[*cxx,'-idirafter',base]
+              original=digest(f)
+              if f.stem in ('IOHIDDeviceElementContainer','IOHIDElementContainer'):
+                report['allocation_pairs'][f.stem]=public_pair(f)
+              opts=[*cxx,'-idirafter',base,'-idirafter',root/'more']
               if base.name=='IOHIDFamily':
+                opts+=['-include',root/'history/AppleHIDUsageTables.h']
+                if f.stem not in ('IOHIDUtility','IOHIDActionQueue','IOHIDEventSource','IOHIDDeviceElementContainer'):
+                  opts+=['-DKERNEL_PRIVATE=1','-I',root/'internal']
                 opts+=['-idirafter',base/'IOKit/hid','-idirafter',base/'IOKit/hidsystem']
               else:
                 opts+=['-idirafter',work/'GTrace/Kernel','-idirafter',base/'IOKit/graphics/tl']
               result=compile_file(key,f,opts)
-              row=report['providers'][f.stem]=dict(source=digest(f),compiled=False)
+              row=report['providers'][f.stem]=dict(source=original,compiled=False)
               if result:
                 obj=root/(key+'.o')
                 symbols=run([*xc,'nm','-gU',obj])
-                definitions=[s for s in symbols.splitlines() if f.stem in s]
+                expected='__ZNK3Key' if f.stem=='IOHIDUtility' else f.stem
+                definitions=[s for s in symbols.splitlines() if expected in s]
                 row.update(object=result[0],warnings=result[2],definitions=len(definitions))
                 if not definitions:
                   report['errors'][key]=['Empty class or no matching external definition']
