@@ -666,6 +666,7 @@ jobs:
             populate(hid,HID_PIN,'IOHIDFamily-'+HID_REV,
                {'IOHIDSystem/'+name:'more/'+name for name in ['OSStackRetain.h','IOHIDevicePrivateKeys.h','IOHIDPrivate.h','IOHIDWorkLoop.h']})
             populate(xnu,ASSETS['xnu.tgz'][1],XNU,{
+              'EXTERNAL_HEADERS/AssertMacros.h':'earlier/AssertMacros.h',
               'iokit/IOKit/IOUserClient.h':'internal/IOKit/IOUserClient.h',
               'libkern/libkern/c++/OSValueObject.h':'more/libkern/c++/OSValueObject.h',
               'libkern/os/cpp_util.h':'more/os/cpp_util.h',
@@ -941,7 +942,7 @@ jobs:
             event_files,report['event_series']=matched_family(root/'events.tgz',subset)
             prior=report['matched']={}
             for f in event_files:
-              opts=[*cxx,'-DKERNEL_PRIVATE=1','-I',root/'internal','-I',subset,
+              opts=[*cxx,'-DKERNEL_PRIVATE=1','-I',root/'earlier','-I',root/'internal','-I',subset,
                     '-I',subset/'IOKit/hid','-I',subset/'IOKit/hidsystem','-I',subset/'system','-idirafter',root/'more']
               if f.stem=='IOHIDEventServiceUserClient':opts+=['-include',root/'TaskPrototype.h']
               key='Series'+f.stem
