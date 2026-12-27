@@ -1079,6 +1079,60 @@ jobs:
                   'Historical input set')
             return sorted(inputs),dict(revision=ARCHIVE_DISPLAY,count=len(manifest),
                 sources={q.stem:digest(q) for q in inputs},signature=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest())
+          def arm_display_source(earlier,later):
+            dest=earlier/'IOFramebuffer.cpp'
+            src=dest.read_text()
+            check(digest(dest)=='396781c78427e4cdaef91b50a60e999ae5da4c1e33b828e3459cb20a6a0b3989','Unmodified prior display')
+            # Only the two boot color preferences were conditioned on architecture.
+            def preferences(s):
+              start=s.index('gIOFBServerInit      = true;')+len('gIOFBServerInit      = true;')
+              stop=s.index('if (gIOFBBlackBoot || gIOFBBlackBootTheme)',start)
+              return s[start:stop].strip()
+            old=preferences(src)
+            arm=preferences((later/'IOFramebuffer.cpp').read_text())
+            check(arm.startswith('#if defined(__arm__) || defined(__arm64__)') and arm.endswith('#endif') and
+                  arm.split('#else')[1].split('#endif')[0].strip().split()==old.split() and arm.count('= 0;')==2,
+                  'ARM display theme only')
+            src=src.replace(old,arm)
+            src,n=re.subn(r'panic\(__FUNCTION__ " not (sys|controller|framebuffer) gated\?"\)',
+                          lambda m:'panic("%s not '+m[1]+' gated?", __FUNCTION__)',src)
+            check(n==3 and src.count('inGate()) panic(')>=3,'asserted gate conditions')
+            for expr,num in [('fVramMap ? fVramMap->getVirtualAddress() : NULL',1),
+                            ('NULL == __private->hibernateGammaDataLen',1),('uint32_t    ackRef = NULL;',1),
+                            ('request.sendBuffer              = NULL;',2)]:
+              check(src.count(expr)==num,'integer zero source '+expr)
+              src=src.replace(expr,expr.replace('NULL','0'))
+            dest.write_text(src)
+            return dict(sha256=digest(dest),gates=n,integers=5,theme=hashlib.sha256(arm.encode()).hexdigest())
+          TRACE_REV='91a4e6cbda7ed3102961a3fb58a543610450c6d4'
+          TRACE_PIN='4664e54885360b11c1125c754773e7af19d65a36b052fbb2b2c2371a5629ce30'
+          def match_timeout(archive,base):
+            import tarfile
+            check(digest(archive)==TRACE_PIN,'Trace reference archive')
+            tfile=base/'IOKit/graphics/IOGraphicsTypesPrivate.h'
+            root='IOGraphics-'+TRACE_REV+'/IOGraphicsFamily/'
+            with tarfile.open(archive,'r:gz') as t:
+              old=t.extractfile(root+'IOKit/graphics/IOGraphicsTypesPrivate.h').read()
+              example=t.extractfile(root+'IOFramebuffer.cpp').read()
+            def observe(h,s):
+              ids=dict(re.findall(rb'^#define\s+(DBG_IOG_SOURCE_\w+)[ \t]+(\d+)\b',h,re.M))
+              refs=re.findall(rb'IOG_KTRACE\s*\([^;]+?DBG_IOG_SOURCE_SERVER_ACK_TIMEOUT[^;]*;',s)
+              check(len(refs)==1 and re.findall(rb'^#define\s+DBG_IOG_SERVER_TIMEOUT\s+(\d+)\b',h,re.M)==[b'22'],
+                    'Matched trace event')
+              return ids,re.sub(rb'\s+',b'',refs[0])
+            refs,call=observe(old,example)
+            active,actual=observe(tfile.read_bytes(),(base/'IOFramebuffer.cpp').read_bytes())
+            key=b'DBG_IOG_SOURCE_SERVER_ACK_TIMEOUT'
+            check(len(active)==len(set(active.values()))==34 and active.items()<=refs.items() and actual==call and
+                  key not in active and key in refs and refs[key] not in active.values(),'Consistent origin labels')
+            name=key.decode()
+            dest=base/'IOFramebuffer.cpp'
+            src=dest.read_text()
+            check(src.count(name)==1,'Single display origin')
+            src=src.replace(name,refs[key].decode())
+            dest.write_text(src)
+            return dict(name=name,code=int(refs[key]),matched=len(active),sha256=digest(dest),revision=TRACE_REV,
+                  call=hashlib.sha256(call).hexdigest())
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1394,6 +1448,11 @@ jobs:
             former=root/'EarlierGraphics'
             early,graphics['previous']=previous_display(previous,former)
             oldSet=former/'IOGraphicsFamily'
+            graphics['arm_display']=arm_display_source(oldSet,base)
+            origin=root/'DisplayOrigin.tgz'
+            run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                 '--max-time','120','-o',origin,'https://codeload.github.com/apple-oss-distributions/IOGraphics/tar.gz/'+TRACE_REV],400)
+            graphics['origin']=match_timeout(origin,base)
             for group,prefix,targetSet in [('DisplaySDK','-idirafter',files),('DisplayHeaders','-I',files),('DisplayHistory','-I',early)]:
               old=group=='DisplayHistory'
               bundle=graphics[group]=dict(files={})
