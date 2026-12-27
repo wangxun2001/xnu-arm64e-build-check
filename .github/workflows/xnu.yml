@@ -987,6 +987,9 @@ jobs:
               types=get('osfmk/mach/vm_types.h')
               power=get('iokit/IOKit/IOHibernatePrivate.h')
               ah=get('iokit/IOKit/assert.h')
+              atomic=get('libkern/libkern/OSAtomic.h')
+              mapping=get('osfmk/vm/vm_map.h')
+              addresses=get('osfmk/mach/vm_types_unsafe.h')
             def one(regex,s):
               matches=re.findall(regex,s,re.M)
               check(len(matches)==1,'Unexpected declaration '+regex)
@@ -1005,7 +1008,17 @@ jobs:
             counts=one(r'^enum\s*\{\s*kIOPreviewImageIndexDesktop[^{}]+?kIOPreviewImageCount\s*=\s*\d+\s*\};',power)
             check('uint64_t' in layout and 'reservedK[8]' in layout and 'IndexLockScreen' in counts,'Preview data')
             lines.extend([layout,counts])
-            headers={'PublicDisplayTypes.h':pointer,'machine/cpu_number.h':cpu_proto,
+            locks=[one(r'^extern (?:Boolean|void) OSSpinLock'+k+r'\(volatile OSSpinLock \* lock\);',atomic)
+                   for k in ('Try','Unlock')]
+            wire=one(r'^extern kern_return_t[ \t]+vm_map_wire\([^;{}]*?\);',mapping)
+            check('vm_map_offset_ut' in wire and 'vm_prot_ut' in wire and 'user_wire' in wire and
+                  'vm_prot_ut' in addresses and 'vm_map_offset_ut' in addresses,'VM parameter types')
+            screen_key=one(r'^#define kIOScreenLockStateKey[ \t]+"[^"\n]+"',power)
+            lines.extend(['#ifndef kIOScreenLockStateKey',screen_key,'#endif'])
+            extra=['#include <mach/mach_types.h>','#include <libkern/OSAtomic.h>','#include "MemoryTypes.h"',
+                   'extern "C" {',*locks,wire,'}']
+            headers={'GraphicsMethods.h':'\n'.join(extra),'MemoryTypes.h':addresses,
+                     'PublicDisplayTypes.h':pointer,'machine/cpu_number.h':cpu_proto,
                      'IOKit/IOHibernatePrivate.h':'\n'.join(lines),'IOKit/assert.h':ah}
             hashes={}
             for k,v in headers.items():
@@ -1040,6 +1053,32 @@ jobs:
             check(n==6 and fixed.count('panic(')==src.count('panic('),'Panic formatting')
             f.write_text(fixed)
             return {v.name:digest(v) for v in [attr,owner,f]}
+          ARCHIVE_DISPLAY='823f44892997e1f336aa9b699ac015397167a471'
+          ARCHIVE_DISPLAY_PIN='7c6608075984d5f1bae4703f19b1f9c4cd15af05774f51c3470a8b95701640b3'
+          def previous_display(arc,location):
+            import tarfile
+            check(digest(arc)==ARCHIVE_DISPLAY_PIN,'Historical display digest')
+            manifest={}
+            inputs=[]
+            with tarfile.open(arc,'r:gz') as t:
+              for obj in t:
+                if not obj.isfile():continue
+                head,n=obj.name.split('/',1)
+                check(head=='IOGraphics-'+ARCHIVE_DISPLAY,'Display version')
+                if not n.startswith(('IOGraphicsFamily/','IONDRVSupport/IOKit/','GTrace/')):continue
+                if not n.endswith(('.cpp','.h','.hpp','.inc','.def')):continue
+                f=location/n
+                check(0<obj.size<2000000 and f.resolve().is_relative_to(location.resolve()) and
+                      not f.exists() and n not in manifest,'Display archive member')
+                f.parent.mkdir(parents=True,exist_ok=True)
+                f.write_bytes(t.extractfile(obj).read())
+                manifest[n]=digest(f)
+                if n.endswith('.cpp'):inputs.append(f)
+            check(len(inputs)==10 and len({q.stem for q in inputs})==10 and
+                  manifest['IOGraphicsFamily/IOFramebuffer.cpp']=='396781c78427e4cdaef91b50a60e999ae5da4c1e33b828e3459cb20a6a0b3989',
+                  'Historical input set')
+            return sorted(inputs),dict(revision=ARCHIVE_DISPLAY,count=len(manifest),
+                sources={q.stem:digest(q) for q in inputs},signature=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest())
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1349,14 +1388,22 @@ jobs:
             keys=root/'DisplayAPI'
             graphics['types']=display_declarations(root/'xnu.tgz',keys)
             graphics['signatures']=display_signatures(base)
-            for group,prefix in [('DisplaySDK','-idirafter'),('DisplayHeaders','-I')]:
+            previous=root/'GraphicsHistory.tgz'
+            run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                '--max-time','120','-o',previous,'https://codeload.github.com/apple-oss-distributions/IOGraphics/tar.gz/'+ARCHIVE_DISPLAY],400)
+            former=root/'EarlierGraphics'
+            early,graphics['previous']=previous_display(previous,former)
+            oldSet=former/'IOGraphicsFamily'
+            for group,prefix,targetSet in [('DisplaySDK','-idirafter',files),('DisplayHeaders','-I',files),('DisplayHistory','-I',early)]:
+              old=group=='DisplayHistory'
               bundle=graphics[group]=dict(files={})
               objs=[]
-              for src in files:
+              for src in targetSet:
                 result=bundle['files'][src.stem]=dict(compiled=False,source=digest(src))
                 dirs=[base,base/'IOKit/graphics',base/'IOKit/graphics/tl',gfxDir/'IONDRVSupport',
                       gfxDir/'GTrace/Kernel',gfxDir/'GMetric']
-                label=labels.get(src.stem,src.stem)
+                if old:dirs=[oldSet,oldSet/'IOKit/graphics',former/'IONDRVSupport',former/'GTrace',former]
+                label=src.stem if old else labels.get(src.stem,src.stem)
                 key=group+src.stem
                 opts=[*cxx,'-I',root/'clocks','-include',root/'clocks/libkern/OSBase.h',
                       *[arg for path in dirs for arg in (prefix,path)],'-idirafter',gfxDir,'-idirafter',root/'more']
@@ -1365,6 +1412,8 @@ jobs:
                   opts+=['-DGTRACE_IMPL=1','-DIOG_GMETRIC=1','-D_KERNEL_=1']
                 if src.stem in ('IOFramebuffer','IODisplayWrangler','IODisplay','IOBacklightDisplay'):
                   opts+=['-DKERNEL_PRIVATE=1','-DGTRACE_IMPL=1']
+                if old and '-DKERNEL_PRIVATE=1' not in opts:opts+=['-DKERNEL_PRIVATE=1']
+                if src.stem=='IOFramebuffer':opts+=['-include',keys/'GraphicsMethods.h']
                 output=compile_file(key,src,opts)
                 if not output:continue
                 obj=root/(key+'.o')
@@ -1386,8 +1435,17 @@ jobs:
                   else:first=info
                 bundle['partial']=dict(inputs=len(objs),repeat=True,object=info)
                 refs=set(run([*xc,'nm','-guj',link]).splitlines())
-                bundle['framebuffer_imports']=sorted(s for s in refs if '13IOFramebuffer' in s)
+                mentions={s for s in refs if '13IOFramebuffer' in s}
+                owned={s for s in mentions if re.match('^__Z(?:NK?|TV|TI|TS)13IOFramebuffer',s)}
+                bundle['framebuffer_imports']=sorted(owned)
+                bundle['parameter_mentions']=sorted(mentions-owned)
                 bundle['imports']=len(refs)
+                if old and bundle['files']['IOFramebuffer']['compiled']:
+                  body=set(run([*xc,'nm','-gUj',link]).splitlines())
+                  visible=set(graphics['DisplaySDK']['framebuffer_imports'])
+                  bundle['provided']=sorted(visible&body)
+                  bundle['absent']=sorted(visible-body)
+                  check(not (body&refs),'Inconsistent historical exports')
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
