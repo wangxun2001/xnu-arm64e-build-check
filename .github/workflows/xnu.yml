@@ -818,6 +818,120 @@ jobs:
             check(count==2 and digest(fixed)=='27505d09d2333e747a2a9976937ad7e6eefbc9676746c5bb1d5235b3cc94ef82',
                   'Table copy lengths')
             return fixed,table
+          SEARCH_NAMES=(
+            'DB_NMI DB_NMI_BTN_ENA __IOHIDHeartRateEventData '
+            'kHIDPage_AppleVendorUARP kHIDRMDeviceStateAllowed kHIDRMDeviceStateApproving '
+            'kHIDRMDeviceStateDenied kHIDRMDeviceStateUnknown kHIDUsage_AppleVendorUARP_Input '
+            'kHIDUsage_AppleVendor_MultipleInterfaces kIOHIDDKStartKey kIOHIDDeviceForceInterfaceRematchKey '
+            'kIOHIDDeviceMessagePropertyUpdateKeys kIOHIDDevicePrivilegedKey kIOHIDDeviceTypeHeadsetKey '
+            'kIOHIDDeviceTypeHintKey kIOHIDDigitizerEventEstimatedRoll kIOHIDDigitizerEventUpdateRollMask '
+            'kIOHIDEventTypeHeartRate kIOHIDHeartRateSensorLocationUnknown kIOHIDMultipleInterfaceEnabledKey '
+            'kIOHIDPropagatePropertyKeys kIOHIDProtectedAccessKey kIOHIDRMDeviceStateKey '
+            'kIOHIDRegisterServiceKey kIOHIDRelayServiceInterfaceActiveKey kIOHIDRelaySupportKey '
+            'kIOHIDRequiresTCCAuthorizationKey kIOHIDSpatialBluetoothAccessoryKey kIOHIDSupportsIOFastPathKey '
+            'kIOHIDSupportsInputTopology kIOMessageTaskAppSuspendedChange kIOUserClientMessageAppSuspendedKey '
+            'task_is_app_suspended ').split()
+          def header_counts(sdk):
+            check(len(set(SEARCH_NAMES))==len(SEARCH_NAMES)==34,'public identifiers')
+            term=re.compile(rb'\b(?:'+b'|'.join(v.encode() for v in SEARCH_NAMES)+rb')\b')
+            sdk=sdk.resolve()
+            include=sdk/'usr/include'
+            frameworks=sdk/'System/Library/Frameworks'
+            search=[include,*sorted(frameworks.glob('*.framework/Headers'))]
+            seen=set(); hits={}; count=0
+            for folder in search:
+              f=folder.resolve()
+              if not f.is_dir() or not f.is_relative_to(sdk):continue
+              for name in f.rglob('*'):
+                if name.suffix not in ('.h','.hpp','.iig','.defs','.inc'):continue
+                q=name.resolve()
+                if not q.is_relative_to(f) or q in seen or not q.is_file():continue
+                seen.add(q)
+                if q.stat().st_size>16000000:continue
+                count+=1
+                for token in set(term.findall(q.read_bytes())):
+                  k=token.decode()
+                  hits[k]=hits.get(k,0)+1
+            return dict(files=count,terms=len(SEARCH_NAMES),matches=hits)
+          def public_sdk_scan(sdk,env):
+            result=dict(macosx=header_counts(sdk))
+            check(result['macosx']['files']>1000,'Missing public SDK')
+            for tag in ('iphoneos','driverkit'):
+              p=subprocess.run(['xcrun','--sdk',tag,'--show-sdk-path'],capture_output=True,text=True,env=env,timeout=60)
+              if p.returncode or not p.stdout.strip() or not Path(p.stdout.strip()).is_dir():
+                result[tag]=None
+              else:
+                result[tag]=header_counts(Path(p.stdout.strip()))
+            return result
+          def public_task_keys(arc,dst):
+            import tarfile
+            check(digest(arc)==ASSETS['xnu.tgz'][1],'Public declarations source')
+            with tarfile.open(arc,'r:gz') as t:
+              def raw(name):return t.extractfile(XNU+'/'+name).read()
+              headers=['iokit/IOKit/IOKitKeys.h','iokit/IOKit/IOMessage.h','osfmk/kern/debug.h','osfmk/kern/task.h',
+                       'config/Unsupported.exports','iokit/IOKit/IOUserClient.h']
+              data=[raw(f) for f in headers]
+            out=[b'#include <IOKit/IOKitKeys.h>',b'#include <IOKit/IOMessage.h>',b'#include <kern/task.h>']
+            for i,k,v in [(0,b'kIOUserClientMessageAppSuspendedKey',b'"IOUserClientMessageAppSuspended"'),
+                          (1,b'kIOMessageTaskAppSuspendedChange',b'iokit_common_msg(0x800)'),
+                          (2,b'DB_NMI',b'0x4'),(2,b'DB_NMI_BTN_ENA',b'0x8000')]:
+              items=[l for l in data[i].splitlines() if l.split()[:2]==[b'#define',k]]
+              check(len(items)==1 and items[0].split()[2]==v,'Unexpected public XNU key')
+              out.extend([b'#ifndef '+k,items[0],b'#endif'])
+            proto=[l for l in data[3].splitlines() if l.split()==[b'extern',b'boolean_t',b'task_is_app_suspended(task_t',b'task);']]
+            check(len(proto)==1 and data[4].splitlines().count(b'_task_is_app_suspended')==1 and
+              any(l.split()==[b'kIOUCVariableStructureSize',b'=',b'0xffffffff'] for l in data[5].splitlines()),
+              'Original XNU task declaration and structure sizes')
+            out.extend([b'extern "C" {',proto[0],b'}'])
+            dst.write_bytes(b'\n'.join(out)+b'\n')
+            return dict(header=digest(dst),inputs={name:hashlib.sha256(body).hexdigest() for name,body in zip(headers,data)},
+                        task_unsupported=True)
+          FAST_CLASS='IOHIDEventServiceFastPathUserClient'
+          EVENT_CLASS='IOHIDEventService'
+          def prepare_fast(dst):
+            header=dst/'IOKit/hid'/(FAST_CLASS+'.h')
+            source=(dst/(FAST_CLASS+'.cpp')).read_text()
+            original=digest(header)
+            check(original=='264292cc3d005c52882ba026c0cbcb69d5c5b2a7ed63ea02d76660bb79e60677' and
+              source.count('task_is_app_suspended')==source.count('kIOMessageTaskAppSuspendedChange')==
+              source.count('kIOUserClientMessageAppSuspendedKey')==1 and '&'+FAST_CLASS+'::clientMemoryForTypeGated' in source,
+              'Original task and gate')
+            old=header.read_bytes()
+            lines=old.splitlines(keepends=True)
+            check(b'virtual IOReturn clientMemoryForType(' in lines[98] and b'IOReturn clientMemoryForTypeGated ' in lines[100],
+                  'Caller and helper')
+            lines[98]=lines[98].replace(b'memory);',b'memory) APPLE_KEXT_OVERRIDE;')
+            lines[100]=lines[100].replace(b') APPLE_KEXT_OVERRIDE;',b');')
+            updated=b''.join(lines)
+            check(old.replace(b' APPLE_KEXT_OVERRIDE',b'')==updated.replace(b' APPLE_KEXT_OVERRIDE',b'') and
+                  old.count(b'APPLE_KEXT_OVERRIDE')==updated.count(b'APPLE_KEXT_OVERRIDE'),'Override preservation')
+            header.write_bytes(updated)
+            check(digest(header)=='f38023e3295df75fd4c54b0827d9b3de545f14a976343c7cc0c823c4fc7680a1',
+                  'Checked fast path')
+            return dict(original=original,corrected=digest(header))
+          def originate_history(arc,x):
+            chosen=['IOHIDConsumer','IOHIDPointing','IOHIDKeyboard','IOHIDEvent','IOHIDEventServiceQueue',
+                    'IOHIDEventServiceUserClient',FAST_CLASS,EVENT_CLASS,'IOHIDDevice']
+            files,manifest=matched_family(arc,x,HISTORY,HISTORY_PIN,chosen)
+            hdr=x/'IOKit/hid'
+            (x/'IOKit/hidsystem/IOHIDUsageTables.h').write_bytes((hdr/'IOHIDUsageTables.h').read_bytes())
+            changes={
+              EVENT_CLASS:[(b'if ( NULL != (found = tempPair->isEqualTo(pairRef)) )',
+                            b'if ( (found = tempPair->isEqualTo(pairRef)) )')],
+              'IOHIDKeyboard':[(b' * '+key+b');',b' * ('+key+b'));') for key in (b'ADB_CONVERTER_LEN',b'APPLE_ADB_CONVERTER_LEN')]}
+            for name,fields in [(EVENT_CLASS+'UserClient',[b'2, -1,',b'0, -1\n']),(FAST_CLASS,[b'1, -1,',b'2, -1,',b'0, -1\n'])]:
+              changes[name]=[(symbol,symbol.replace(b'-1',b'kIOUCVariableStructureSize')) for symbol in fields]
+            manifest['original']={f.stem:digest(f) for f in files}
+            for key,pairs in changes.items():
+              target=x/(key+'.cpp')
+              data=target.read_bytes()
+              for old,new in pairs:
+                check(data.count(old)==1,'Same typed input')
+                data=data.replace(old,new)
+              target.write_bytes(data)
+            check(digest(x/'IOHIDKeyboard.cpp')=='27505d09d2333e747a2a9976937ad7e6eefbc9676746c5bb1d5235b3cc94ef82' and
+                  set(manifest['original'])==set(chosen),'Keyboard copy check')
+            return files,manifest
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1063,6 +1177,55 @@ jobs:
                    and not need_names&nm(bundle,'-guj') and need_names<=nm(bundle,'-gUj'),'Definitions of both tables')
                 target.update(compiled=True,caller=first_obj[0],provider=table_obj[0],inputs=7,
                     object=first,repeat=True,verified=sorted(need_names))
+            report['public_keys']=public_task_keys(root/'xnu.tgz',root/'PublicTask.h')
+            report['public_scan']=public_sdk_scan(sdk,env)
+            x=root/'R1633'
+            review=report['event_review']={}
+            note=prepare_fast(x)
+            extra,history=originate_history(root/'usage.tgz',root/'R1035')
+            for title,origin,inputs,names in [('Paired','R1633',note,[x/(k+'.cpp') for k in (FAST_CLASS,EVENT_CLASS)]),
+                                             ('Earlier','R1035',history,extra)]:
+              folder=root/origin
+              status=review[title]=dict(inputs=inputs,files={})
+              group=[]
+              if title=='Paired':
+                for name,item in comparisons[origin]['files'].items():
+                  if name not in (FAST_CLASS,EVENT_CLASS) and item['compiled']:
+                    group.append(root/(origin+name+'.o'))
+              for src in names:
+                name=src.stem
+                opts=[*cxx,'-DKERNEL_PRIVATE=1','-I',root/'earlier','-I',root/'clocks','-I',root/'internal',
+                      '-I',folder,'-I',folder/'IOKit/hid','-I',folder/'IOKit/hidsystem','-I',folder/'system',
+                      '-include',root/'clocks/libkern/OSBase.h','-include','IOKit/IOService.h','-idirafter',root/'more']
+                if name in ('IOHIDConsumer','IOHIDKeyboard',EVENT_CLASS,'IOHIDDevice'):
+                  opts+=['-include',root/'history/AppleHIDUsageTables.h']
+                if name.endswith('UserClient'):opts+=['-include',root/'TaskPrototype.h']
+                if name in (FAST_CLASS,EVENT_CLASS):opts+=['-include',root/'PublicTask.h']
+                key=title+name
+                trial=compile_file(key,src,opts)
+                data=status['files'][name]=dict(source=digest(src),compiled=False)
+                if trial:
+                  obj=root/(key+'.o')
+                  defs=set(run([*xc,'nm','-gUj',obj]).splitlines())
+                  check(any(name in symbol for symbol in defs),'No class code')
+                  data.update(compiled=True,object=trial[0],warnings=trial[2])
+                  if name==FAST_CLASS and title=='Paired':
+                    check('_task_is_app_suspended' in run([*xc,'nm','-guj',obj]).splitlines() and
+                          all(any(k in z for z in defs) for k in ('clientMemoryForTypeGated','clientMemoryForTypeE')),
+                          'Task state observation')
+                    data['task_required']=True
+                  if name!='IOHIDDevice':group.append(obj)
+              if len(group)>1:
+                together=root/(title+'EventGroup.o')
+                for iteration in range(2):
+                  together.unlink(missing_ok=True)
+                  run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',*group,'-o',together])
+                  meta=mac_header(together)
+                  if iteration:check(meta==first,'Changed event output')
+                  else:first=meta
+                defs=set(run([*xc,'nm','-gUj',together]).splitlines())
+                service={'__ZN10IOHIDEvent9withBytesEPKvy','__ZN17IOHIDEventService9metaClassE'}
+                status['combined']=dict(inputs=len(group),object=meta,repeat=True,matches=sorted(defs&service))
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
