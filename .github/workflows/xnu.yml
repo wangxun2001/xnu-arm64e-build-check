@@ -1001,6 +1001,10 @@ jobs:
               lines.append('enum { '+value+' };')
             cpu_proto=one(r'^extern[ \t]+int[ \t]+cpu_number\(void\);',cpu)
             pointer=one(r'^typedef struct pmap[ \t]+\*pmap_t;',types)
+            layout=one(r'^struct hibernate_preview_t \{[^{}]+?\};\s*typedef struct hibernate_preview_t hibernate_preview_t;',power)
+            counts=one(r'^enum\s*\{\s*kIOPreviewImageIndexDesktop[^{}]+?kIOPreviewImageCount\s*=\s*\d+\s*\};',power)
+            check('uint64_t' in layout and 'reservedK[8]' in layout and 'IndexLockScreen' in counts,'Preview data')
+            lines.extend([layout,counts])
             headers={'PublicDisplayTypes.h':pointer,'machine/cpu_number.h':cpu_proto,
                      'IOKit/IOHibernatePrivate.h':'\n'.join(lines),'IOKit/assert.h':ah}
             hashes={}
@@ -1011,6 +1015,31 @@ jobs:
               path.write_bytes(('#pragma once\n'+v+'\n').encode())
               hashes[k]=digest(path)
             return hashes
+          def display_signatures(base):
+            path=base/'IOKit/graphics'
+            attr=path/'IODisplay.h'
+            conn=attr.read_text()
+            trace=(base/'IODisplayWrangler.cpp').read_text()
+            signatures=re.findall(r'^void IODisplayConnect::recordGTraceToken\([^)]*\)',trace,re.M)
+            check(len(signatures)==2 and 'fFBRegID = fbRegID;' in trace and 'uint64_t fFBRegID;' in conn,
+                  'Existing display accessor members')
+            def insert(f,marker,fragment):
+              s=f.read_text()
+              check(s.count(marker)==1 and fragment not in s,'Display method already declared')
+              f.write_text(s.replace(marker,fragment+'\n'+marker))
+            fragment='    uint64_t getFBRegistryID() const { return this->fFBRegID; }\n'
+            fragment+='\n'.join('    '+v.replace('IODisplayConnect::','')+';' for v in signatures)
+            insert(attr,'    virtual IOFramebuffer * getFramebuffer( void );',fragment)
+            owner=path/'IOFramebufferPrivate.h'
+            f=base/'IOFramebuffer.cpp'
+            src=f.read_text()
+            check('void IOFramebuffer::sysAssertGated(void)' in src,'Missing gate method body')
+            insert(owner,'    void fbLock( void );','    void sysAssertGated(void);')
+            fixed,n=re.subn(r'panic\(__FUNCTION__ " ((?:not )?(?:sys|controller|framebuffer) gated\?)"\)',
+                            lambda v:'panic("%s '+v[1]+'", __FUNCTION__)',src)
+            check(n==6 and fixed.count('panic(')==src.count('panic('),'Panic formatting')
+            f.write_text(fixed)
+            return {v.name:digest(v) for v in [attr,owner,f]}
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1046,7 +1075,7 @@ jobs:
                 if result.returncode:
                   errs=[s.replace(str(root),'<build>').replace(str(sdk),'<sdk>')[:220]
                         for s in result.stderr.splitlines() if 'error:' in s]
-                  report['errors'][key]=(errs or ['Compiler exit '+str(result.returncode)])[:30]
+                  report['errors'][key]=(errs or ['Compiler exit '+str(result.returncode)])[:(180 if key.startswith('Display') else 30)]
                   return None
                 data=mac_header(obj)
                 check(data['subtype']=='0xc0000002','Wrong kernel ABI: '+key)
@@ -1319,11 +1348,12 @@ jobs:
                     'IODisplayWranglerUserClients':'IOAccelerationUserClient'}
             keys=root/'DisplayAPI'
             graphics['types']=display_declarations(root/'xnu.tgz',keys)
+            graphics['signatures']=display_signatures(base)
             for group,prefix in [('DisplaySDK','-idirafter'),('DisplayHeaders','-I')]:
               bundle=graphics[group]=dict(files={})
               objs=[]
               for src in files:
-                result=bundle['files'][src.stem]=dict(compiled=False)
+                result=bundle['files'][src.stem]=dict(compiled=False,source=digest(src))
                 dirs=[base,base/'IOKit/graphics',base/'IOKit/graphics/tl',gfxDir/'IONDRVSupport',
                       gfxDir/'GTrace/Kernel',gfxDir/'GMetric']
                 label=labels.get(src.stem,src.stem)
@@ -1333,6 +1363,8 @@ jobs:
                 opts+=['-I',keys,'-include',keys/'PublicDisplayTypes.h']
                 if src.stem in ('GTrace','GMetric'):
                   opts+=['-DGTRACE_IMPL=1','-DIOG_GMETRIC=1','-D_KERNEL_=1']
+                if src.stem in ('IOFramebuffer','IODisplayWrangler','IODisplay','IOBacklightDisplay'):
+                  opts+=['-DKERNEL_PRIVATE=1','-DGTRACE_IMPL=1']
                 output=compile_file(key,src,opts)
                 if not output:continue
                 obj=root/(key+'.o')
