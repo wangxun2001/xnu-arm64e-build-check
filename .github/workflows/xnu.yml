@@ -797,6 +797,27 @@ jobs:
             check(len(proto)==1,'Missing task prototype')
             target.write_bytes(b'#include <kern/task.h>\n#ifdef KERNEL_PRIVATE\nextern "C" {\n'+proto[0]+b'\n}\n#endif\n')
             return digest(target)
+          def table_sources(arc,dst):
+            import tarfile
+            check(digest(arc)==EVENT_PIN,'Input family')
+            path='IOHIDFamily-'+EVENT+'/IOHIDFamily/Cosmo_USB2ADB.c'
+            table=dst/'Cosmo_USB2ADB.c'
+            with tarfile.open(arc,'r:gz') as pack:
+              member=pack.getmember(path)
+              check(member.isfile() and 0<member.size<600000,'Table source')
+              table.write_bytes(pack.extractfile(member).read())
+            source=dst/'IOHIDKeyboard.cpp'
+            header=dst/'IOKit/hid/IOHIDKeyboard.h'
+            check(digest(source)=='d0831f5f3058d147f87c203589a1aa8628b9a94104a33bfc48b1a809a2c717c2' and
+                  digest(header)=='a771c471f8dd2f17e8a0464264df4e217659b2c516833855a4c6414f77d98edd' and
+                  digest(table)=='f4cc9a6b2a08e3d6675ea83308fcdfa19a5092149231be504b084b78fc560a31',
+                  'Table provenance')
+            fixed=dst/'KeyboardChecked.cpp'
+            text,count=re.subn(rb' \* ((?:APPLE_)?ADB_CONVERTER_LEN)\);',rb' * (\1));',source.read_bytes())
+            fixed.write_bytes(text)
+            check(count==2 and digest(fixed)=='27505d09d2333e747a2a9976937ad7e6eefbc9676746c5bb1d5235b3cc94ef82',
+                  'Table copy lengths')
+            return fixed,table
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1017,6 +1038,31 @@ jobs:
                   if i:check(first==info,'Historical link changed')
                   else:first=info
                 comp['partial']=dict(object=info,repeat=True,inputs=len(done))
+            x=root/'R1915'
+            if comparisons['R1915'].get('partial',{}).get('inputs')==3 and report['matched_link']['inputs']==3:
+              new,table=table_sources(root/'events.tgz',x)
+              target=report['keyboard']=dict(source=digest(new),table=digest(table),compiled=False)
+              opts=['-DKERNEL_PRIVATE=1','-I',root/'earlier','-I',root/'clocks','-I',root/'internal',
+                    '-I',x,'-I',x/'IOKit/hid','-I',x/'IOKit/hidsystem','-I',x/'system',
+                    '-include',root/'clocks/libkern/OSBase.h','-idirafter',root/'more']
+              first_obj=compile_file('UpdatedKeyboard',new,[*cxx,*opts,'-include','IOKit/IOService.h',
+                                               '-include',root/'history/AppleHIDUsageTables.h'])
+              table_obj=compile_file('CosmoKeys',table,['-std=gnu11',*opts])
+              if first_obj and table_obj:
+                rows=[root/(q+'.o') for q in ['Matched','R1915IOHIDConsumer','R1915IOHIDPointing','UpdatedKeyboard','CosmoKeys']]
+                for i in range(2):
+                  bundle=root/'EventsAndKeys.o'
+                  bundle.unlink(missing_ok=True)
+                  run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',*rows,'-o',bundle])
+                  result=mac_header(bundle)
+                  if i:check(first==result,'Input table link changed')
+                  else:first=result
+                need_names={'_hid_usb_2_adb_keymap','_hid_usb_apple_2_adb_keymap'}
+                def nm(f,flags):return set(run([*xc,'nm',flags,f]).splitlines())
+                check(need_names<=nm(rows[-2],'-guj') and need_names<=nm(rows[-1],'-gUj')
+                   and not need_names&nm(bundle,'-guj') and need_names<=nm(bundle,'-gUj'),'Definitions of both tables')
+                target.update(compiled=True,caller=first_obj[0],provider=table_obj[0],inputs=7,
+                    object=first,repeat=True,verified=sorted(need_names))
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
@@ -1026,6 +1072,81 @@ jobs:
               return hashlib.sha256(('\n'.join(sorted(names))+'\n').encode()).hexdigest()
             return dict(baseline=len(initial),standalone=len(extra),remaining=len(after),added=sorted(after-initial),
                 resolved=sorted(initial-after),new_names=sorted(after-(initial|extra)),signature=tag(after))
+          def public_aliases(rows,imports,defined):
+            allow={'_IOMallocData','_IOMallocZero','_IOMallocZeroData','_IOLockLock','_IOLockUnlock'}
+            result={}
+            for row in rows:
+              if not row.strip():continue
+              parts=row.strip().split()
+              check(len(parts)==2,'Alias row')
+              body,name=parts
+              if name not in allow or name not in imports:continue
+              check(name not in result and name not in defined and body in defined and body!=name,'Alias body')
+              result[name]=body
+            check(set(result)==allow&imports and bool(result),'Public aliases unavailable')
+            return result
+          def official_export_table(root,env):
+            cfg=root/XNU/'config'
+            script=cfg/'generate_linker_aliases.sh'
+            table=cfg/'IOKit.exports'
+            check(digest(script)=='80aa161f6bedd85cc5713eb9f6b7eed8d57e8a597a8ca64d75fb42159253ed92' and
+                  digest(table)=='a2b4b40b7559a37ccb0d29efb5972e30c9dda6a3e56eb57c9120c2a7a8eda76d','IOKit export source')
+            data=root/'IOKit.exp'
+            for i in range(2):
+              data.unlink(missing_ok=True)
+              execute(['/bin/sh',script,data,table],cfg,env)
+              if i:check(first==digest(data),'Nonrepeatable public aliases')
+              else:first=digest(data)
+            return data.read_text().splitlines(),dict(generator=digest(script),table=digest(table),output=first)
+          def apply_exports(root,env,report):
+            xc=['xcrun','--sdk','macosx']
+            def names(f,flags):
+              s=execute([*xc,'nm',flags,f],root,env,240)
+              return {a.strip() for a in s.splitlines() if a.strip()}
+            core=root/'combined.o'
+            check(mac_header(core)==report['partial'],'Same core input')
+            defined=names(core,'-gUj')
+            rows,proof=official_export_table(root,env)
+            controls=report['exports']=dict(source=proof,groups={})
+            raw=names(core,'-guj')
+            for name in ['Parser','Inputs']:
+              src=root/(name+'WithCore.o')
+              check(mac_header(src)==report['joint'][name]['object'],'Same joint input')
+              before=names(src,'-guj')
+              picks=public_aliases(rows,before-raw,defined)
+              selected=root/(name+'.exp')
+              selected.write_text(''.join(picks[q]+' '+q+'\n' for q in sorted(picks)))
+              control=controls['groups'][name]=dict(aliases=picks,matched=len(picks),linked=False,attempts=[])
+              short=set(picks)
+              check(short.isdisjoint(report['link_missing']),'Unexpected selection')
+              for mode in ['list','individual']:
+                alias=['-alias_list',selected] if mode=='list' else [
+                  arg for q in sorted(picks) for arg in ('-alias',picks[q],q)]
+                obj=root/(name+'Exports.o')
+                out= dict(mode=mode)
+                control['attempts'].append(out)
+                for i in range(2):
+                  obj.unlink(missing_ok=True)
+                  args=[*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',
+                        *alias,root/'DriverObjects'/(name+'.o'),core,'-o',obj]
+                  p=subprocess.run(args,cwd=root,env=env,capture_output=True,text=True,timeout=300)
+                  out['exit']=p.returncode
+                  out['diagnostics']=[x.replace(str(root),'<build>')[:130] for x in p.stderr.splitlines()[:3]]
+                  if p.returncode:break
+                  data=mac_header(obj)
+                  check(data['subtype']=='0xc0000002','Export object target')
+                  if i:check(data==first,'Unstable aliases')
+                  else:first=data
+                if out['exit']:continue
+                after=names(obj,'-guj')
+                body=names(obj,'-gUj')
+                out.update(object=data,repeat=True,removed=sorted(before-after),added=sorted(after-before),
+                      defined=sorted(short&body),remaining=len(after),driver_delta=len(after-raw))
+                check(set(report['link_missing'])<=after,'Platform contracts changed')
+                if before-after==short and short<=body and not (after-before):
+                  control['linked']=True
+                  break
+            controls['complete']=all(g['linked'] for g in controls['groups'].values())
           def joint(root,drivers,env,report):
             core=root/'combined.o'
             xc=['xcrun','--sdk','macosx']
@@ -1069,6 +1190,8 @@ jobs:
             finally:
               if report.get('partial_repeat_equal'):
                 joint(root,drivers,env,report)
+                apply_exports(root,env,report)
+                check(report['exports']['complete'],'SDK public export link incomplete')
             check(not report.get('sdk_failure'),'Unresolved interfaces')
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
