@@ -1133,6 +1133,75 @@ jobs:
             dest.write_text(src)
             return dict(name=name,code=int(refs[key]),matched=len(active),sha256=digest(dest),revision=TRACE_REV,
                   call=hashlib.sha256(call).hexdigest())
+          INPUT_REV='2192c9541f59c75bee4c80982d886d6cb1c2c097'
+          INPUT_PIN='852b524d85a8b48aeb11c36f74c8f016789efe3b660d4600a9f7ba3fc8771603'
+          def source_input(arc,xnu,hid,events,folder):
+            import tarfile
+            check(digest(arc)==INPUT_PIN and digest(xnu)==ASSETS['xnu.tgz'][1] and
+                  digest(hid)==HID_PIN and digest(events)==EVENT_PIN,'Input release sources')
+            names=('IOHIDDevice IOHIDInterface IOHIDLibUserClient IOHIDElementPrivate IOHIDFamilyPrivate IOHIDEventQueue '
+                   'IOHIDEventSource IOHIDEvent IOHIDEventDriver IOHIDEventService IOHIDEventServiceUserClient '
+                   'IOHIDEventServiceQueue IOHIDConsumer IOHIDKeyboard IOHIDPointing').split()
+            target,manifest=matched_family(arc,folder,INPUT_REV,INPUT_PIN,names)
+            headers=folder/'IOKit/hid'
+            system=folder/'IOKit/hidsystem'
+            extra={}
+            with tarfile.open(arc,'r:gz') as t:
+              for q in t:
+                if not q.isfile():continue
+                top,p=q.name.split('/',1)
+                if p in ['IOHIDFamily/Cosmo_USB2ADB.c','IOHIDSystem/IOHITablet.cpp','IOHIDSystem/IOHITabletPointer.cpp']:
+                  path=folder/Path(p).name
+                elif re.fullmatch(r'IOHIDSystem/IOHIDDescriptorParser/\w+\.[ch]',p):
+                  path=folder/'parser'/Path(p).name
+                else:continue
+                check(top=='IOHIDFamily-'+INPUT_REV and not path.exists() and
+                      0<q.size<600000 and path.resolve().is_relative_to(folder.resolve()),'Earlier HID path')
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(t.extractfile(q).read())
+                extra[p]=digest(path)
+                if path.suffix in ('.cpp','.c'):target.append(path)
+            check(len(extra)==43 and len(target)==len({x.stem for x in target})==55,'Earlier HID scope')
+            manifest['extra']=hashlib.sha256(json.dumps(extra,sort_keys=True).encode()).hexdigest()
+            usage=system/'IOHIDUsageTables.h'
+            check(not usage.exists(),'Unexpected prior usage header')
+            usage.write_bytes((headers/usage.name).read_bytes())
+            shutil.copytree(headers,folder/'IOKit/hidevent')
+            agreed=[]
+            for path,rev in [(events,EVENT),(hid,HID_REV)]:
+              with tarfile.open(path,'r:gz') as t:
+                raw=t.extractfile('IOHIDFamily-'+rev+'/IOHIDFamily/IOHIDEventServiceKeys_Private.h').read()
+                lines=[l for l in raw.splitlines() if l.startswith(b'#define kIOHIDKeyboardEnabled')]
+                check(len(lines)==6 and (not agreed or lines==agreed),'Keyboard definitions')
+                agreed=lines
+            keys=folder/'Enabled.h'
+            keys.write_bytes(b'\n'.join(agreed)+b'\n')
+            manifest['keys']=digest(keys)
+            check(manifest['keys']=='aea5097ef3501e7e598969afbcc32f838e11e921ceb54098f911d7cf29ea73e6','Keyboard key source')
+            with tarfile.open(xnu,'r:gz') as t:
+              ipc=t.extractfile(XNU+'/osfmk/ipc/ipc_port.h').read()
+            proto=re.findall(rb'^extern void ipc_port_release_send\(\s*ipc_port_t\s+port\);',ipc,re.M)
+            check(len(proto)==1,'Port release prototype')
+            cap=folder/'ipc/ipc_port.h'
+            cap.parent.mkdir()
+            cap.write_bytes(b'#pragma once\n#include <mach/port.h>\nextern "C" {\n'+proto[0]+b'\n}\n')
+            manifest['release']=digest(cap)
+            manifest['original']={f.stem:digest(f) for f in target}
+            changes={'IOHIDKeyboard':[(b' * '+key+b');',b' * ('+key+b'));') for key in (b'ADB_CONVERTER_LEN',b'APPLE_ADB_CONVERTER_LEN')],
+               'IOHIDEventService':[(b'if ( NULL != (found = tempPair->isEqualTo(pairRef)) )',
+                                      b'if ( (found = tempPair->isEqualTo(pairRef)) )')],
+               'IOHIDEventDriver':[(b'UInt32 value                        = NULL;',b'UInt32 value                        = 0;')],
+               'IOHIDEventServiceUserClient':[(b'2, -1,',b'2, kIOUCVariableStructureSize,'),
+                                     (b'0, -1\n',b'0, kIOUCVariableStructureSize\n')],
+               'HIDNextItem':[(b'iByte << (i*8)',b'(UInt32)iByte << (i*8)'),(b'0xFF << ((i++)*8)',b'0xFFu << ((i++)*8)')]}
+            for f in target:
+              if f.stem not in changes:continue
+              data=f.read_bytes()
+              for old,new in changes[f.stem]:
+                check(data.count(old)==1,'Source signature '+f.stem)
+                data=data.replace(old,new)
+              f.write_bytes(data)
+            return sorted(target),manifest
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1505,6 +1574,48 @@ jobs:
                   bundle['provided']=sorted(visible&body)
                   bundle['absent']=sorted(visible-body)
                   check(not (body&refs),'Inconsistent historical exports')
+            target=root/'HistoricalInput'
+            old_source=root/'EarlierInput.tgz'
+            run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                 '--max-time','120','-o',old_source,'https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+INPUT_REV],400)
+            units,record=source_input(old_source,root/'xnu.tgz',source,root/'events.tgz',target)
+            legacy=report['historical_input']=dict(manifest=record,files={})
+            compiled=[]
+            for f in units:
+              key='PriorInput'+f.stem
+              dirs=[target,target/'IOKit/hid',target/'IOKit/hidsystem',target/'system',target/'parser',oldSet,root/'earlier',root/'clocks']
+              opts=['-DKERNEL_PRIVATE=1',*[a for p in dirs for a in ('-I',p)],'-idirafter',root/'more']
+              if f.suffix=='.cpp':
+                opts+=[*cxx,'-I',root/'internal','-include',root/'clocks/libkern/OSBase.h','-include','IOKit/IOService.h']
+                if f.stem.endswith('UserClient'):opts+=['-include',root/'TaskPrototype.h']
+                if f.stem=='IOHIDEventDriver':opts+=['-include',target/'Enabled.h']
+              else:opts+=['-std=gnu11']
+              item=legacy['files'][f.stem]=dict(source=digest(f),compiled=False)
+              result=compile_file(key,f,opts)
+              if not result:continue
+              obj=root/(key+'.o')
+              defined=set(run([*xc,'nm','-gUj',obj]).splitlines())
+              if not defined:
+                report['errors'][key]=['No external definitions']
+                continue
+              item.update(compiled=True,object=result[0],definitions=len(defined),warnings=result[2])
+              compiled.append(obj)
+            if compiled:
+              merged=root/'HistoricalInput.o'
+              for i in range(2):
+                merged.unlink(missing_ok=True)
+                run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',*compiled,'-o',merged])
+                result=mac_header(merged)
+                if i:check(result==prior,'Different input group')
+                else:prior=result
+              body=set(run([*xc,'nm','-gUj',merged]).splitlines())
+              outstanding=set(run([*xc,'nm','-guj',merged]).splitlines())
+              required=set(run([*xc,'nm','-guj',root/'Inputs.o']).splitlines())
+              lookup={n for n in required if n in {'__ZN10IOHIDEvent9withBytesEPKvy','__ZN17IOHIDEventService9metaClassE',
+                     '__ZN18IOHIDLibUserClient14processElementEP18_IOHIDElementValueP23IOHIDReportElementQueue'}}
+              check(len(lookup)==3,'Three outstanding HID names')
+              legacy['partial']=dict(repeat=True,inputs=len(compiled),object=result,imports=len(outstanding),definitions=len(body),
+                    comparable=sorted(lookup&body),unresolved=sorted(lookup-body))
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
