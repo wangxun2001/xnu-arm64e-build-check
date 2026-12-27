@@ -9,7 +9,7 @@ jobs:
   compile:
     if: github.event_name == 'workflow_dispatch' && github.event.repository.visibility == 'public' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: XNU macOS component lists and strict link
         shell: bash
@@ -245,7 +245,7 @@ jobs:
                 'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',
                 'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=DEVELOPMENT',
                 'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
-                'KERNEL_BUILDS_IN_PARALLEL=1', 'BUILD_LTO=0', 'MAKEJOBS=-j3', '-j3',
+                'KERNEL_BUILDS_IN_PARALLEL=1', 'BUILD_LTO=0', 'MAKEJOBS=-j2', '-j2',
                 'OBJROOT='+str(root/'obj'), 'DSTROOT='+str(root/'dst'), 'SYMROOT='+str(root/'sym')]
           def check_rules(target, report):
             paths = sorted(target.rglob('Makefile'))
@@ -409,7 +409,7 @@ jobs:
             with log.open('w') as writer:
               build = subprocess.Popen(command, cwd=src, env=env, stdout=writer,
                            stderr=subprocess.STDOUT, start_new_session=True)
-              for minute in range(1, 31):
+              for minute in range(1, 61):
                 try:
                   report['make_exit'] = build.wait(timeout=60)
                   break
