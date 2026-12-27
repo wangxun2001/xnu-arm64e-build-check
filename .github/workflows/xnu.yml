@@ -932,6 +932,50 @@ jobs:
             check(digest(x/'IOHIDKeyboard.cpp')=='27505d09d2333e747a2a9976937ad7e6eefbc9676746c5bb1d5235b3cc94ef82' and
                   set(manifest['original'])==set(chosen),'Keyboard copy check')
             return files,manifest
+          MORE_GRAPHICS={
+            'IOPCIFamily':('4822b27a36e2de70e231ecf2bf3021384fab6ec2','e51fcfd75c0a269044cd277b80bf383ce186cfa504a9f9ad76e6e9f36fc1eef1'),
+            'IOACPIFamily':('cc036fa50c532d2ef738cf2a9c13f3ff00fb5b1f','8bc7b8b826964e156e150da5943b2e9d1b11b72f3769decfe969beee20adeb09')}
+          def graphics_inputs(archive,xnu,more,d):
+            import tarfile
+            sources=[]; control={}
+            def unpack(arc,top,pin,role):
+              check(digest(arc)==pin,'Unknown display input')
+              with tarfile.open(arc,'r:gz') as pack:
+                for obj in pack:
+                  if not obj.isfile():continue
+                  prefix,q=obj.name.split('/',1)
+                  check(top==prefix,'Unknown source revision')
+                  if role=='graphics':
+                    if not q.startswith(('GMetric/','GTrace/Kernel/','IONDRVSupport/IOKit/','IOGraphicsFamily/')):continue
+                    if not (q.endswith(('.cpp','.h','.hpp','.inc','.def')) or '/graphics/tl/' in q):continue
+                  elif role=='kernel':
+                    if q not in ['iokit/IOKit/IOHibernatePrivate.h','iokit/IOKit/pwr_mgt/IOPMPrivate.h']:continue
+                    q=q.split('/',1)[1]
+                  elif role=='IOPCIFamily':
+                    if not (q.startswith('IOKit/pci/') and q.endswith('.h')):continue
+                  else:
+                    if '/' in q or not q.endswith('.h'):continue
+                    q='IOKit/acpi/'+q
+                  dest=d/q
+                  check(dest.resolve().is_relative_to(d.resolve()) and q not in control and
+                        0<obj.size<2000000,'Invalid graphics member')
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  dest.write_bytes(pack.extractfile(obj).read())
+                  control[q]=digest(dest)
+                  if q.endswith('.cpp'):sources.append(dest)
+            unpack(archive,'IOGraphics-'+GRAPH_REV,GRAPH_PIN,'graphics')
+            unpack(xnu,XNU,ASSETS['xnu.tgz'][1],'kernel')
+            for repo,(commit,pin) in MORE_GRAPHICS.items():
+              unpack(more[repo],repo+'-'+commit,pin,repo)
+            check(len(sources)==12 and len({q.stem for q in sources})==12 and all(x in control for x in [
+               'IOKit/acpi/IOACPIPlatformExpert.h','IOKit/pci/IOPCIDevice.h','IOKit/IOHibernatePrivate.h',
+               'IOKit/pwr_mgt/IOPMPrivate.h','IOGraphicsFamily/IOKit/graphics/IOFramebuffer.h']),'Display inputs')
+            arch={f.stem:f.read_text(errors='strict').count('#ifdef TARGET_CPU_X86_64') for f in sources}
+            check(sum(arch.values())==12 and sum(bool(v) for v in arch.values())==11,'Source architecture guards')
+            memory=d/'IOGraphicsFamily/IOKit/graphics/tl/osmemory'
+            result=dict(count=len(control),signature=hashlib.sha256(json.dumps(control,sort_keys=True).encode()).hexdigest(),
+                  sources={f.stem:digest(f) for f in sources},osmemory=provider_pairs(memory),guards=arch)
+            return sorted(sources),result
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1226,6 +1270,52 @@ jobs:
                 defs=set(run([*xc,'nm','-gUj',together]).splitlines())
                 service={'__ZN10IOHIDEvent9withBytesEPKvy','__ZN17IOHIDEventService9metaClassE'}
                 status['combined']=dict(inputs=len(group),object=meta,repeat=True,matches=sorted(defs&service))
+            gfxDir=root/'Display'
+            supplied={}
+            for repo,(commit,pin) in MORE_GRAPHICS.items():
+              dest=root/(repo+'.tgz')
+              run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                   '--max-time','120','-o',dest,'https://codeload.github.com/apple-oss-distributions/'+repo+'/tar.gz/'+commit],400)
+              supplied[repo]=dest
+            files,checks=graphics_inputs(root/'graphics.tgz',root/'xnu.tgz',supplied,gfxDir)
+            base=gfxDir/'IOGraphicsFamily'
+            graphics=report['graphics']=dict(manifest=checks)
+            labels={'GMetric':'GMetricsRecorder','GTrace':'GTraceBuffer','osmemory':'OSSharedWeakCounter',
+                    'IODisplayWranglerUserClients':'IOAccelerationUserClient'}
+            for group,prefix in [('SDKDisplay','-idirafter'),('SourceDisplay','-I')]:
+              bundle=graphics[group]=dict(files={})
+              objs=[]
+              for src in files:
+                result=bundle['files'][src.stem]=dict(compiled=False)
+                dirs=[base,base/'IOKit/graphics',base/'IOKit/graphics/tl',gfxDir/'IONDRVSupport',
+                      gfxDir/'GTrace/Kernel',gfxDir/'GMetric']
+                label=labels.get(src.stem,src.stem)
+                key=group+src.stem
+                opts=[*cxx,'-I',root/'clocks','-include',root/'clocks/libkern/OSBase.h',
+                      *[arg for path in dirs for arg in (prefix,path)],'-idirafter',gfxDir,'-idirafter',root/'more']
+                output=compile_file(key,src,opts)
+                if not output:continue
+                obj=root/(key+'.o')
+                defs=set(run([*xc,'nm','-gUj',obj]).splitlines())
+                defined=[n for n in defs if label in n]
+                result.update(object=output[0],definitions=len(defined),warnings=output[2])
+                if not defined:
+                  report['errors'][key]=['No definitions for '+label]
+                  continue
+                result['compiled']=True
+                objs.append(obj)
+              if len(objs)>1:
+                link=root/(group+'.o')
+                for i in range(2):
+                  link.unlink(missing_ok=True)
+                  run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',*objs,'-o',link])
+                  info=mac_header(link)
+                  if i:check(first==info,'Unstable display partial')
+                  else:first=info
+                bundle['partial']=dict(inputs=len(objs),repeat=True,object=info)
+                refs=set(run([*xc,'nm','-guj',link]).splitlines())
+                bundle['framebuffer_imports']=sorted(s for s in refs if '13IOFramebuffer' in s)
+                bundle['imports']=len(refs)
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
