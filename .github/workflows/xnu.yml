@@ -315,6 +315,95 @@ jobs:
               report['qualifier_probe'] = verify_macho(root/'config-probe.o', 1)
             print('Preflight', json.dumps(report), flush=True)
             return iphone
+          MAC='arm64e-apple-macos27.3'
+          def mac_header(f):
+            b=f.read_bytes()
+            magic,cpu,sub,kind,n,size,flags,pad=struct.unpack_from('<8I',b)
+            check((magic,cpu,sub&0xffffff,kind)==(0xfeedfacf,0x100000c,2,1),'Wrong arm64e object')
+            v=[]
+            pos=32
+            end=pos+size
+            check(end<=len(b) and 0<n<=size//8,'Malformed object')
+            for _ in range(n):
+              tag,length=struct.unpack_from('<II',b,pos)
+              check(length>=8 and not length%8 and pos+length<=end,'Bad command length')
+              if tag==0x32:
+                check(length>=24,'Short build command')
+                platform,minimum,sdk,items=struct.unpack_from('<4I',b,pos+8)
+                check(length==24+8*items,'Bad version length')
+                v.append([platform,minimum,sdk])
+              check(tag not in (0x24,0x25,0x2f,0x30),'Ambiguous version')
+              pos+=length
+            check(pos==end and len(v)==1 and v[0][:2]==[1,0x1b0300],'Expected macOS 27.3')
+            return dict(subtype=hex(sub),version=v[0],bytes=len(b),sha256=digest(f))
+          def mac_args(entry,out,sdk):
+            args=entry['arguments']
+            check(Path(args[0]).name.startswith('clang') and args.count('-o')==1 and args.count('-c')==1,'CC database')
+            result=[]
+            tail=iter(args[1:])
+            for a in tail:
+              if a in ('-o','-MF','-MT','-MQ','-MJ','-isysroot','-target','--target','-arch'):
+                next(tail)
+              elif a not in ('-MD','-MMD','-MP') and not a.startswith(('--target=','-miphoneos-version-min=','-mios-version-min=','-mtargetos=ios')):
+                result.append(a)
+            check(entry['file'] in result and ('-DHAS_APPLE_PAC=1' in result or ['-D','HAS_APPLE_PAC=1'] in [result[i:i+2] for i in range(len(result)-1)]) and '-march=armv8.3-a' in result,'Preserved flags')
+            check(not any('apple-ios' in s or s.startswith(('-DTARGET_OS_','-UTARGET_OS_')) for s in result),'Platform conflict')
+            return [*result,'-target',MAC,'-isysroot',sdk,'-o',out]
+          def mac_build(root,env,files,report):
+            d=root/'mac-replay'
+            d.mkdir()
+            sdk=execute(['xcrun','--sdk','macosx','--show-sdk-path'],d,env)
+            cc=['xcrun','--sdk','macosx','clang']
+            proof=report['mac_replay']=dict(target=MAC,tests=[],objects={},linked=False,executed=False)
+            src=d/'arithmetic.c'
+            src.write_text('unsigned twice(unsigned x) { return x+x; }\n')
+            selected=None
+            opt='-fptrauth-kernel-abi-version'
+            modes=[[],['-mkernel'],[opt],['-mkernel',opt],['-Xclang',opt],['-mkernel','-Xclang',opt]]
+            for i,flags in enumerate(modes):
+              obj=d/('probe%d.o'%i)
+              p=subprocess.run([*cc,'-target',MAC,'-ffreestanding',*flags,'-c',src,'-o',obj],
+                  env=env,cwd=d,capture_output=True,text=True,timeout=60)
+              row=dict(flags=flags,exit=p.returncode)
+              if p.returncode:
+                row['reason']=p.stderr.replace(str(root),'<build>')[:160]
+              else:
+                row.update(mac_header(obj))
+                if row['subtype']=='0xc0000002' and selected is None:selected=flags
+              proof['tests'].append(row)
+            print('Deployment comparison',json.dumps(proof),flush=True)
+            check(selected is not None,'No matching kernel ABI from Apple Clang')
+            proof['selected']=selected
+            outputs=[]
+            for obj in sorted(files):
+              path=obj.with_suffix('.o.json')
+              check(path.is_file(),obj.name+' compiler record unavailable')
+              row=json.loads(path.read_text().strip().rstrip(','))
+              wd=Path(row['directory'])
+              check(wd.resolve().is_relative_to(root.resolve()) and
+                    (wd/row['file']).resolve().is_relative_to(root.resolve()) and
+                    (wd/row['output']).resolve()==obj.resolve(),'Compiler record scope')
+              dst=d/obj.name
+              cmd=[*cc,*mac_args(row,dst,sdk),*selected]
+              first=None
+              for _ in range(2):
+                dst.unlink(missing_ok=True)
+                execute(cmd,wd,env,210)
+                meta=mac_header(dst)
+                check(meta['subtype']=='0xc0000002' and (first is None or meta==first),'Inconsistent macOS compilation')
+                first=meta
+              proof['objects'][dst.name]=dict(meta,repeat_equal=True)
+              outputs.append(dst)
+            check(len(outputs)==len(proof['objects'])==7,'macOS inputs')
+            merged=d/'subset.o'
+            for i in range(2):
+              merged.unlink(missing_ok=True)
+              execute(['xcrun','--sdk','macosx','ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',
+                       '-o',merged,*outputs],d,env)
+              current=mac_header(merged)
+              if not i:proof['partial']=current
+              check(current==proof['partial'] and current['subtype']=='0xc0000002','macOS partial link')
+            proof['partial_repeat_equal']=True
           def run(root, env, report):
             report['host'] = platform.machine()
             check(platform.system() == 'Darwin' and report['host'] == 'x86_64', 'Intel Mac required')
@@ -425,6 +514,7 @@ jobs:
             execute(['xcrun','ld','-r','-arch','arm64e','-platform_version','ios','27.0','27.0','-o',obj,*files],root,env)
             report['partial_only']=verify_macho(obj,1)
             check(report['qualifier_probe_exit'] == 0, 'Compiler extension check failed')
+            mac_build(root,env,files,report)
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
             report = {'reference_kernel_linked': False, 'device_tested': False,
