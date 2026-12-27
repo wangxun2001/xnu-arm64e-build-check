@@ -667,6 +667,8 @@ jobs:
                {'IOHIDSystem/'+name:'more/'+name for name in ['OSStackRetain.h','IOHIDevicePrivateKeys.h','IOHIDPrivate.h','IOHIDWorkLoop.h']})
             populate(xnu,ASSETS['xnu.tgz'][1],XNU,{
               'iokit/IOKit/IOUserClient.h':'internal/IOKit/IOUserClient.h',
+              'iokit/IOKit/IOSyncer.h':'more/IOKit/IOSyncer.h',
+              'iokit/IOKit/IOUserServer.h':'more/IOKit/IOUserServer.h',
               'iokit/IOKit/IOKitKeysPrivate.h':'more/IOKit/IOKitKeysPrivate.h',
               'iokit/IOKit/IOKernelReporters.h':'more/IOKit/IOReporter.h',
               'iokit/IOKit/IOReportTypes.h':'more/IOKit/IOReportTypes.h',
@@ -712,12 +714,29 @@ jobs:
             check(b'IOFreeType(' not in data and b'IOMallocType(' not in data,'Incomplete conversion')
             path.write_bytes(data)
             return digest(path)
+          EVENT='2365347f5147a1e2a46de21acd08d27fe0906e85'
+          EVENT_PIN='01c49c9a45632467f1b8244ba13e86df9db71056b4d4a97b4ec2df25a2801f41'
+          def public_events(archive,dest):
+            import tarfile
+            check(digest(archive)==EVENT_PIN,'Unknown public event archive')
+            names=['IOHIDEventTypes.h','IOHIDEventFieldDefs.h','IOHIDEventStructDefs.h','IOHIDEventMacroDefs.h']
+            pins={}
+            dst=dest/'IOKit/hid'
+            dst.mkdir(parents=True)
+            with tarfile.open(archive,'r:gz') as t:
+              for name in names:
+                m=t.getmember('IOHIDFamily-'+EVENT+'/IOHIDFamily/'+name)
+                check(m.isfile() and 0<m.size<500000,'Unexpected event interface')
+                (dst/name).write_bytes(t.extractfile(m).read())
+                pins[name]=digest(dst/name)
+            return pins
           def clients(src,dst):
             import tarfile
             check(digest(src)==HID_PIN,'Client revision')
             files=[]
             with tarfile.open(src,'r:gz') as t:
-              for name in ('IOHIDLibUserClient.cpp','IOHIDDebug.c'):
+              for name in ('IOHIDLibUserClient.cpp','IOHIDDebug.c','IOHIDEvent.cpp','IOHIDEventServiceQueue.cpp',
+                           'IOHIDEventServiceUserClient.cpp','IOHIDFamilyPrivate.cpp'):
                 item=t.getmember('IOHIDFamily-'+HID_REV+'/IOHIDFamily/'+name)
                 check(item.isfile() and 0<item.size<250000,'Client source')
                 target=dst/name
@@ -821,10 +840,20 @@ jobs:
                 (availability/name).write_bytes(pub.read_bytes())
                 report['availability_extra']=digest(pub)
             for name,url in [('xnu.tgz',ASSETS['xnu.tgz'][0]),
+                             ('events.tgz','https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+EVENT),
                              ('usage.tgz','https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+HISTORY)]:
               run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
                    '--max-time','180','-o',root/name,url],565)
             report['supplement']=supplement(root/'xnu.tgz',source,root/'usage.tgz',root)
+            report['events']=public_events(root/'events.tgz',root/'events')
+            math=sdk/'usr/include/math.h'
+            if math.is_file():
+              (availability/math.name).write_bytes(math.read_bytes())
+              report['math']=digest(math)
+            alias=root/'more/IOKit/hidsystem/IOHIDUsageTables.h'
+            alias.parent.mkdir(parents=True)
+            alias.write_bytes((work/'IOHIDFamily/IOKit/hid/IOHIDUsageTables.h').read_bytes())
+            report['usage_header']=digest(alias)
             cpp.extend(clients(source,work/'IOHIDFamily'))
             report['allocation_pairs']=dict(osmemory=provider_pairs(work/'IOGraphicsFamily/IOKit/graphics/tl/osmemory'))
             cxx=['-std=gnu++17','-fno-rtti','-fno-exceptions']
@@ -837,10 +866,10 @@ jobs:
               if f.stem in ('IOHIDDevice','IOHIDLibUserClient','IOHIDInterface','IOHIDElementPrivate'):
                 report['allocation_pairs'][f.stem]=provider_pairs(f)
               opts=[*(cxx if f.suffix=='.cpp' else ['-std=gnu11']),'-idirafter',base,'-idirafter',root/'more']
-              if f.stem=='IOHIDElementPrivate':
+              if f.stem in ('IOHIDElementPrivate','IOHIDEvent','IOHIDEventService','IOHIDEventServiceQueue','IOHIDEventServiceUserClient'):
                 opts+=['-I',root/'clocks','-include',root/'clocks/libkern/OSBase.h']
               if base.name=='IOHIDFamily':
-                opts+=['-include',root/'history/AppleHIDUsageTables.h']
+                opts+=['-include',root/'history/AppleHIDUsageTables.h','-idirafter',root/'events','-idirafter',root/'events/IOKit/hid']
                 if f.stem not in ('IOHIDDebug','IOHIDUtility','IOHIDActionQueue','IOHIDEventSource','IOHIDDeviceElementContainer'):
                   opts+=['-DKERNEL_PRIVATE=1','-I',root/'internal']
                 opts+=['-idirafter',base/'IOKit/hid','-idirafter',base/'IOKit/hidsystem']
@@ -851,7 +880,7 @@ jobs:
               if result:
                 obj=root/(key+'.o')
                 symbols=run([*xc,'nm','-gU',obj])
-                expected={'IOHIDUtility':'__ZNK3Key','IOHIDDebug':'__HIDLogCategory'}.get(f.stem,f.stem)
+                expected={'IOHIDUtility':'__ZNK3Key','IOHIDDebug':'__HIDLogCategory','IOHIDFamilyPrivate':'CompareProperty'}.get(f.stem,f.stem)
                 definitions=[s for s in symbols.splitlines() if expected in s]
                 row.update(object=result[0],warnings=result[2],definitions=len(definitions))
                 if not definitions:
@@ -868,7 +897,7 @@ jobs:
                 if i:check(first==info,'Provider link changed')
                 else:first=info
               report['combined']=dict(object=info,repeat=True,inputs=len(files)+len(built))
-            check(len(cpp)==15 and len(built)==len(cpp),'Unresolved public provider checks')
+            check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
