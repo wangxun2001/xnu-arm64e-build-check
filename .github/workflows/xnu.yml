@@ -664,13 +664,14 @@ jobs:
             check(files['history/AppleHIDUsageTables.h']=='5702312be48e1647477ccbcc8ba77afdaee88618b381ec2224b41197b0a1a8b4',
                   'Public usage table')
             populate(hid,HID_PIN,'IOHIDFamily-'+HID_REV,
-               {'IOHIDSystem/'+name:'more/'+name for name in ['OSStackRetain.h','IOHIDevicePrivateKeys.h','IOHIDPrivate.h']})
+               {'IOHIDSystem/'+name:'more/'+name for name in ['OSStackRetain.h','IOHIDevicePrivateKeys.h','IOHIDPrivate.h','IOHIDWorkLoop.h']})
             populate(xnu,ASSETS['xnu.tgz'][1],XNU,{
               'iokit/IOKit/IOUserClient.h':'internal/IOKit/IOUserClient.h',
               'iokit/IOKit/IOKitKeysPrivate.h':'more/IOKit/IOKitKeysPrivate.h',
               'iokit/IOKit/IOKernelReporters.h':'more/IOKit/IOReporter.h',
               'iokit/IOKit/IOReportTypes.h':'more/IOKit/IOReportTypes.h',
               'iokit/IOKit/IOKernelReportStructs.h':'more/IOKit/IOKernelReportStructs.h',
+              'libkern/libkern/OSBase.h':'clocks/libkern/OSBase.h',
               'libkern/os/refcnt.h':'more/os/refcnt.h',
               'libkern/os/refcnt_internal.h':'more/os/refcnt_internal.h'})
             return files
@@ -683,6 +684,47 @@ jobs:
               data=data.replace(a,b)
             src.write_bytes(data)
             return digest(src)
+          def provider_pairs(path):
+            data=path.read_bytes()
+            pairs={
+              'osmemory':{'_OSSharedWeakCounter':['ptr']},
+              'IOHIDInterface':{'ExpansionData':['_reserved']},
+              'IOHIDLibUserClient':{'struct _notifyMsg':['fValidMessage']*3},
+              'IOHIDDevice':{'AsyncReportEntry':['entry']*2,'ExpansionData':['_reserved'],
+                 'AsyncReportCall':['reportCall','call','call'],'AsyncCommitContext':['context','call->context'],
+                 'AsyncCommitCall':['reportParam','call']},
+              'IOHIDElementPrivate':{'IOHIDElementPrivateCalibrationData':['_calibration']}}
+            check(path.stem in pairs,'Unsupported typed allocation source')
+            if path.stem=='IOHIDElementPrivate':
+              marker=b'OSSafeReleaseNULL(_dataValue);'
+              check(data.count(marker)==3 and data.count(b'super::free();')==1 and data.index(b'void IOHIDElementPrivate::free()')<data.index(marker)<
+                    data.index(b'super::free();')<data.index(marker,data.index(marker)+1) and data.count(b'_calibration = IOMallocType(')==1,'Calibration lifetime')
+              data=data.replace(marker,marker+b'\n    if (_calibration) IOFreeType(_calibration, IOHIDElementPrivateCalibrationData);',1)
+            for label,names in pairs[path.stem].items():
+              name=label.encode()
+              expr=b'IOMallocType('+name+b')'
+              check(data.count(expr)==1,'Allocation site count: '+label)
+              data=data.replace(expr,b'IONewZero('+name+b', 1)')
+              for field in sorted(set(names)):
+                free=b'IOFreeType('+field.encode()+b', '+name+b')'
+                check(data.count(free)==names.count(field),'Release site count: '+label)
+                data=data.replace(free,b'IOSafeDeleteNULL('+field.encode()+b', '+name+b', 1)')
+            check(b'IOFreeType(' not in data and b'IOMallocType(' not in data,'Incomplete conversion')
+            path.write_bytes(data)
+            return digest(path)
+          def clients(src,dst):
+            import tarfile
+            check(digest(src)==HID_PIN,'Client revision')
+            files=[]
+            with tarfile.open(src,'r:gz') as t:
+              for name in ('IOHIDLibUserClient.cpp','IOHIDDebug.c'):
+                item=t.getmember('IOHIDFamily-'+HID_REV+'/IOHIDFamily/'+name)
+                check(item.isfile() and 0<item.size<250000,'Client source')
+                target=dst/name
+                check(not target.exists(),'Duplicate input')
+                target.write_bytes(t.extractfile(item).read())
+                files.append(target)
+            return files
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -783,7 +825,8 @@ jobs:
               run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
                    '--max-time','180','-o',root/name,url],565)
             report['supplement']=supplement(root/'xnu.tgz',source,root/'usage.tgz',root)
-            report['allocation_pairs']={}
+            cpp.extend(clients(source,work/'IOHIDFamily'))
+            report['allocation_pairs']=dict(osmemory=provider_pairs(work/'IOGraphicsFamily/IOKit/graphics/tl/osmemory'))
             cxx=['-std=gnu++17','-fno-rtti','-fno-exceptions']
             for f in cpp:
               base=f.parent
@@ -791,10 +834,14 @@ jobs:
               original=digest(f)
               if f.stem in ('IOHIDDeviceElementContainer','IOHIDElementContainer'):
                 report['allocation_pairs'][f.stem]=public_pair(f)
-              opts=[*cxx,'-idirafter',base,'-idirafter',root/'more']
+              if f.stem in ('IOHIDDevice','IOHIDLibUserClient','IOHIDInterface','IOHIDElementPrivate'):
+                report['allocation_pairs'][f.stem]=provider_pairs(f)
+              opts=[*(cxx if f.suffix=='.cpp' else ['-std=gnu11']),'-idirafter',base,'-idirafter',root/'more']
+              if f.stem=='IOHIDElementPrivate':
+                opts+=['-I',root/'clocks','-include',root/'clocks/libkern/OSBase.h']
               if base.name=='IOHIDFamily':
                 opts+=['-include',root/'history/AppleHIDUsageTables.h']
-                if f.stem not in ('IOHIDUtility','IOHIDActionQueue','IOHIDEventSource','IOHIDDeviceElementContainer'):
+                if f.stem not in ('IOHIDDebug','IOHIDUtility','IOHIDActionQueue','IOHIDEventSource','IOHIDDeviceElementContainer'):
                   opts+=['-DKERNEL_PRIVATE=1','-I',root/'internal']
                 opts+=['-idirafter',base/'IOKit/hid','-idirafter',base/'IOKit/hidsystem']
               else:
@@ -804,7 +851,7 @@ jobs:
               if result:
                 obj=root/(key+'.o')
                 symbols=run([*xc,'nm','-gU',obj])
-                expected='__ZNK3Key' if f.stem=='IOHIDUtility' else f.stem
+                expected={'IOHIDUtility':'__ZNK3Key','IOHIDDebug':'__HIDLogCategory'}.get(f.stem,f.stem)
                 definitions=[s for s in symbols.splitlines() if expected in s]
                 row.update(object=result[0],warnings=result[2],definitions=len(definitions))
                 if not definitions:
@@ -821,7 +868,7 @@ jobs:
                 if i:check(first==info,'Provider link changed')
                 else:first=info
               report['combined']=dict(object=info,repeat=True,inputs=len(files)+len(built))
-            check(len(cpp)==13 and len(built)==len(cpp),'Unresolved public provider checks')
+            check(len(cpp)==15 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
