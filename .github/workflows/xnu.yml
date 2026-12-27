@@ -747,16 +747,30 @@ jobs:
                 target.write_bytes(t.extractfile(item).read())
                 files.append(target)
             return files
-          def matched_family(arc,dst):
+          PREVIOUS='5efd04c636161906669ef0e92024436df45e0ead'
+          PREVIOUS_PIN='b23ae9b36d43214dfbf4409c721895134323bc20c058f89016f3dda63153329c'
+          def check_family(arc,dst,label):
+            check(label in ('R1915','R1633'),'Unknown control')
+            orig=label=='R1915'
+            subset=['IOHIDConsumer','IOHIDPointing','IOHIDKeyboard']
+            if not orig:
+              subset+=['IOHIDEvent','IOHIDEventServiceQueue','IOHIDEventServiceUserClient','IOHIDEventService',
+                       'IOHIDEventServiceFastPathUserClient']
+            units,manifest=matched_family(arc,dst,EVENT if orig else PREVIOUS,EVENT_PIN if orig else PREVIOUS_PIN,subset)
+            hdr=dst/'IOKit/hid'
+            check((hdr/'IOHIDEventServiceFastPathUserClient.h').exists()==(not orig),'Wrong fast path source')
+            (dst/'IOKit/hidsystem/IOHIDUsageTables.h').write_bytes((hdr/'IOHIDUsageTables.h').read_bytes())
+            return units,manifest
+          def matched_family(arc,dst,rev=EVENT,pin=EVENT_PIN,chosen=None):
             import tarfile
-            check(digest(arc)==EVENT_PIN,'Unrecognized matched family')
-            chosen=['IOHIDEvent','IOHIDEventServiceQueue','IOHIDEventServiceUserClient']
+            check(digest(arc)==pin,'Unrecognized matched family')
+            if chosen is None:chosen=['IOHIDEvent','IOHIDEventServiceQueue','IOHIDEventServiceUserClient']
             paths={}
             with tarfile.open(arc,'r:gz') as package:
               for entry in package:
                 if not entry.isfile():continue
                 top,name=entry.name.split('/',1)
-                check(top=='IOHIDFamily-'+EVENT,'Archive top')
+                check(top=='IOHIDFamily-'+rev,'Archive top')
                 if re.fullmatch(r'IOHIDFamily/[a-zA-Z0-9_]+\.h',name):
                   to='IOKit/hid/'+Path(name).name
                 elif re.fullmatch(r'IOHIDSystem/IOKit/hidsystem/[a-zA-Z0-9_]+\.h',name):
@@ -772,7 +786,7 @@ jobs:
                 f.write_bytes(package.extractfile(entry).read())
                 paths[to]=digest(f)
             check(all(k+'.cpp' in paths for k in chosen) and len(paths)>50,'Missing matching sources')
-            return [dst/(k+'.cpp') for k in chosen],dict(revision=EVENT,count=len(paths),
+            return [dst/(k+'.cpp') for k in chosen],dict(revision=rev,count=len(paths),
                   signature=hashlib.sha256(json.dumps(paths,sort_keys=True).encode()).hexdigest())
           def task_declaration(arc,target):
             import tarfile
@@ -809,7 +823,7 @@ jobs:
                 ['HIDDriverKit/IOHIDDevice.h','DriverKit/IOService.h','DriverKit/OSAction.h','IOKit/hid/IOHIDDevice.h']}
             flags=[*xc,'clang','-target',TARGET,'-ffreestanding','-mkernel','-fno-common','-fno-builtin','-nostdinc',
               '-isysroot',sdk,'-isystem',kh,'-isystem',resource,'-idirafter',availability,'-idirafter',root/'support','-DKERNEL=1',
-              '-Os','-ferror-limit=5','-Werror=return-type','-Werror=uninitialized']
+              '-Os','-ferror-limit=0','-Werror=return-type','-Werror=uninitialized']
             def compile_file(key,src,opts):
               obj=root/(key+'.o')
               for i in range(2):
@@ -818,7 +832,7 @@ jobs:
                 if result.returncode:
                   errs=[s.replace(str(root),'<build>').replace(str(sdk),'<sdk>')[:220]
                         for s in result.stderr.splitlines() if 'error:' in s]
-                  report['errors'][key]=(errs or ['Compiler exit '+str(result.returncode)])[:3]
+                  report['errors'][key]=(errs or ['Compiler exit '+str(result.returncode)])[:30]
                   return None
                 data=mac_header(obj)
                 check(data['subtype']=='0xc0000002','Wrong kernel ABI: '+key)
@@ -880,6 +894,7 @@ jobs:
                 report['availability_extra']=digest(pub)
             for name,url in [('xnu.tgz',ASSETS['xnu.tgz'][0]),
                              ('events.tgz','https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+EVENT),
+                             ('previous.tgz','https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+PREVIOUS),
                              ('usage.tgz','https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+HISTORY)]:
               run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
                    '--max-time','180','-o',root/name,url],565)
@@ -965,6 +980,41 @@ jobs:
                 if i:check(first==info,'Matched link changed')
                 else:first=info
               report['matched_link']=dict(object=info,repeat=True,inputs=len(prior))
+            usb=root/'USBDeclaration.cpp'
+            usb.write_text('#include <IOKit/usb/IOUSBHostFamily.h>\nstatic_assert(kUSBHostVendorIDAppleComputer == 0x05ac,"USB vendor constant");\n')
+            proof=compile_file('USBDeclaration',usb,cxx)
+            if proof:report['usb_vendor']=dict(value=0x05ac,object=proof[0],header=digest(kh/'IOKit/usb/IOUSBHostFamily.h'))
+            comparisons=report['comparisons']={}
+            for release,arc in [('R1915','events.tgz'),('R1633','previous.tgz')]:
+              x=root/release
+              trials,series=check_family(root/arc,x,release)
+              comp=comparisons[release]=dict(inputs=series,files={})
+              done=[]
+              for f in trials:
+                name=f.stem
+                key=release+name
+                opts=[*cxx,'-DKERNEL_PRIVATE=1','-I',root/'earlier','-I',root/'clocks','-I',root/'internal',
+                      '-I',x,'-I',x/'IOKit/hid','-I',x/'IOKit/hidsystem','-I',x/'system',
+                      '-include',root/'clocks/libkern/OSBase.h','-include','IOKit/IOService.h','-idirafter',root/'more']
+                if name.endswith('UserClient'):opts+=['-include',root/'TaskPrototype.h']
+                result=compile_file(key,f,opts)
+                item=comp['files'][name]=dict(source=digest(f),compiled=False)
+                if result:
+                  obj=root/(key+'.o')
+                  nd=sum(name in line for line in run([*xc,'nm','-gU',obj]).splitlines())
+                  check(nd>0,'No class symbols')
+                  item.update(compiled=True,definitions=nd,object=result[0],warnings=result[2])
+                  done.append(obj)
+              if len(done)>1:
+                leg=root/(release+'.o')
+                for i in range(2):
+                  leg.unlink(missing_ok=True)
+                  run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',*done,'-o',leg])
+                  info=mac_header(leg)
+                  check(info['subtype']=='0xc0000002','Historical partial link ABI')
+                  if i:check(first==info,'Historical link changed')
+                  else:first=info
+                comp['partial']=dict(object=info,repeat=True,inputs=len(done))
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def main():
