@@ -564,6 +564,35 @@ jobs:
               copied.append(name)
             check('TargetConditionals.h' in copied and not (output/'MacTypes.h').exists(),'SDK platform subset')
             return len(copied)
+          def hid_support(source,output,headers):
+            import tarfile
+            check(digest(source)==HID_PIN,'IOHID header input')
+            folder=output/'IOKit/hid'
+            folder.mkdir(parents=True)
+            names=['IOHIDPrivateKeys.h','IOHIDProperties.h','IOHIDTimeSyncKeys.h','IOHIDEventServiceKeys_Private.h',
+                   'IOHIDEventServiceKeys.h']
+            copied={}
+            with tarfile.open(source,'r:gz') as t:
+              for name in names:
+                item=t.getmember('IOHIDFamily-'+HID_REV+'/IOHIDFamily/'+name)
+                check(item.isfile() and item.size>0,'HID header')
+                if (headers/'IOKit/hid'/name).is_file():continue
+                target=folder/name
+                target.write_bytes(t.extractfile(item).read())
+                copied[name]=digest(target)
+            return copied
+          def parser_allocations(src):
+            # Public IOKit allocation calls from the same file's single-element typed
+            # allocator branch. Preserve its data-only allocations and all error paths.
+            check(digest(src)=='f82d65d753b801593d71a7387fbe8cb2b4f3f8d713751876c37d8f2999b7a29d','Allocator input')
+            data=src.read_bytes()
+            check(b'IOSafeDeleteNULL(ptr, type, 1)' in data and b'IONewZero(type, 1)' in data,'Allocation family')
+            for before,after,n in [(b'IOMallocType(HIDPreparsedData)',b'IONewZero(HIDPreparsedData, 1)',1),
+                  (b'IOFreeType(ptPreparsedData, HIDPreparsedData)',b'IOSafeDeleteNULL(ptPreparsedData, HIDPreparsedData, 1)',2)]:
+              check(data.count(before)==n,'Allocation site count')
+              data=data.replace(before,after)
+            src.write_bytes(data)
+            return digest(src)
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -582,8 +611,14 @@ jobs:
             resource=Path(run([*xc,'clang','-print-resource-dir']))/'include'
             availability=root/'availability'
             report['platform_headers']=public_platform_headers(sdk/'usr/include',availability)
+            source=root/'public.tgz'
+            run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                 '--max-time','90','-o',source,'https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+HID_REV],300)
+            report['support_headers']=hid_support(source,root/'support',kh)
+            report['kernel_interfaces']={n:(kh/n).is_file() for n in
+                ['HIDDriverKit/IOHIDDevice.h','DriverKit/IOService.h','DriverKit/OSAction.h','IOKit/hid/IOHIDDevice.h']}
             flags=[*xc,'clang','-target',TARGET,'-ffreestanding','-mkernel','-fno-common','-fno-builtin','-nostdinc',
-              '-isysroot',sdk,'-isystem',kh,'-isystem',resource,'-idirafter',availability,'-DKERNEL=1',
+              '-isysroot',sdk,'-isystem',kh,'-isystem',resource,'-idirafter',availability,'-idirafter',root/'support','-DKERNEL=1',
               '-Os','-ferror-limit=5','-Werror=return-type','-Werror=uninitialized']
             def compile_file(key,src,opts):
               obj=root/(key+'.o')
@@ -614,13 +649,11 @@ jobs:
                 report['classes'][name]=dict(object=x[0],header_sha256=digest(kh/header),warnings=x[2])
                 try:report['classes'][name].update(class_facts(x[1],name))
                 except RuntimeError as e:report['errors'][name]=[str(e)]
-            source=root/'public.tgz'
-            run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
-                 '--max-time','90','-o',source,'https://codeload.github.com/apple-oss-distributions/IOHIDFamily/tar.gz/'+HID_REV],300)
             srcdir=root/'parser'
             files,report['source_list']=extract_parser(source,srcdir)
             report['archive']=digest(source)
             report['modified_decode']=unsigned_decode(srcdir/'HIDNextItem.c')
+            report['allocation_source']=parser_allocations(srcdir/'HIDOpenCloseDescriptor.c')
             outputs={}
             warnings=0
             for f in files:
