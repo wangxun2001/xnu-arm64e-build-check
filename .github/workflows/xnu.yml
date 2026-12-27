@@ -1625,8 +1625,12 @@ jobs:
               return hashlib.sha256(('\n'.join(sorted(names))+'\n').encode()).hexdigest()
             return dict(baseline=len(initial),standalone=len(extra),remaining=len(after),added=sorted(after-initial),
                 resolved=sorted(initial-after),new_names=sorted(after-(initial|extra)),signature=tag(after))
-          def public_aliases(rows,imports,defined):
+          def public_aliases(rows,imports,defined,earlier=False):
             allow={'_IOMallocData','_IOMallocZero','_IOMallocZeroData','_IOLockLock','_IOLockUnlock'}
+            if earlier:
+              allow.update({'_IOLockTryLock','_IOMalloc','_IOMallocAligned','_IOMallocDataShareable',
+                  '_IOMallocZeroDataShareable','_IORWLockRead','_IORWLockTryRead','_IORWLockTryWrite',
+                  '_IORWLockUnlock','_IORWLockWrite','_IOSimpleLockLock','_IOSimpleLockTryLock','_IOSimpleLockUnlock'})
             result={}
             for row in rows:
               if not row.strip():continue
@@ -1728,6 +1732,72 @@ jobs:
                     else report['sdk'][key]['inputs']),repeat=True)
               item.update(symbol_comparison(baseline,required(other),required(together)))
               check(set(report['link_missing'])<=required(together),'Platform requirements changed')
+          def historical_imports(before,extra,after,defined,mandatory):
+            if not mandatory or not (mandatory<=before and mandatory<=after):
+              raise RuntimeError('Kernel platform requirements changed')
+            row=symbol_comparison(before,extra,after)
+            check(not row['new_names'] and not set(row['added'])&defined and not set(row['resolved'])&mandatory,
+                  'Historical import mismatch')
+            return row
+          def released_groups(root,drivers,env,report):
+            xc=['xcrun','--sdk','macosx']
+            core=root/'combined.o'
+            sdk=report['sdk']
+            mandatory=set(report['link_missing'])
+            def names(f,flags):
+              return {s.strip() for s in execute([*xc,'nm',flags,f],root,env,240).splitlines() if s.strip()}
+            def link(out,parts,flags=()):
+              for i in range(2):
+                out.unlink(missing_ok=True)
+                execute([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',
+                         *flags,*parts,'-o',out],root,env,300)
+                info=mac_header(out)
+                check(info['subtype']=='0xc0000002','Unexpected object subtype')
+                if i:check(info==first,'Historical objects not repeatable')
+                else:first=info
+              return first
+            check(mac_header(core)==report['partial'] and report['listed']==1087,'Core manifests')
+            raw=names(core,'-guj')
+            defined=names(core,'-gUj')
+            rows,proof=official_export_table(root,env)
+            check(proof==report['exports']['source'],'Same official export table')
+            inputs=drivers/'HistoricalInput.o'
+            display=drivers/'DisplayHistory.o'
+            a=sdk['historical_input']['partial']
+            b=sdk['graphics']['DisplayHistory']['partial']
+            check(a['inputs']==55 and b['inputs']==10 and all(m['repeat'] and mac_header(o)==m['object'] for m,o in
+                       [(a,inputs),(b,display)]),'Earlier driver inputs')
+            aggregate=drivers/'EarlierPair.o'
+            pair=link(aggregate,[display,inputs])
+            result=report['earlier']=dict(pair=dict(object=pair,repeat=True,inputs=65),groups={})
+            need_a,need_b=names(inputs,'-guj'),names(display,'-guj')
+            both=names(aggregate,'-guj')
+            result['pair'].update(removed=sorted((need_a|need_b)-both),imports=len(both),
+                 input=len(need_a),display=len(need_b),common=len(need_a&need_b))
+            check(both<=need_a|need_b and len(need_a)==a['imports'] and len(need_b)==sdk['graphics']['DisplayHistory']['imports'],
+                  'Driver imports changed')
+            for key,obj,req,count in [('Display',display,need_b,10),('Input',inputs,need_a,55),('Pair',aggregate,both,65)]:
+              dst=root/('Earlier'+key+'.o')
+              manifest=link(dst,[obj,core])
+              before=names(dst,'-guj')
+              row=result['groups'][key]=dict(initial=manifest,inputs=1087+count,repeat=True)
+              row.update(historical_imports(raw,req,before,defined,mandatory))
+              aliases=public_aliases(rows,before-raw,defined,True)
+              check(not aliases.keys()&mandatory,'Historical selection')
+              selected=root/('Earlier'+key+'.exp')
+              selected.write_text(''.join(aliases[s]+' '+s+'\n' for s in sorted(aliases)))
+              out=root/('Public'+key+'.o')
+              final=link(out,[obj,core],['-alias_list',selected])
+              after=names(out,'-guj')
+              exposed=names(out,'-gUj')
+              row.update(exports=dict(aliases=aliases,repeat=True,object=final,definitions=sorted(aliases.keys()&exposed),
+                      removed=sorted(before-after),added=sorted(after-before),remaining=len(after),extra=sorted(after-raw)))
+              check(before-after==aliases.keys() and aliases.keys()<=exposed and not after-before and mandatory<=after,
+                    'Unexpected export change')
+            result['consistent']=(set(result['groups']['Pair']['exports']['extra'])<=
+               set(result['groups']['Input']['exports']['extra'])|set(result['groups']['Display']['exports']['extra'])
+            )
+            check(result['consistent'],'Unexpected pair imports')
           def run_both(root,env,report):
             drivers=root/'DriverObjects'
             drivers.mkdir()
@@ -1745,6 +1815,7 @@ jobs:
                 joint(root,drivers,env,report)
                 apply_exports(root,env,report)
                 check(report['exports']['complete'],'SDK public export link incomplete')
+                released_groups(root,drivers,env,report)
             check(not report.get('sdk_failure'),'Unresolved interfaces')
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
