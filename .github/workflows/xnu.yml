@@ -667,6 +667,8 @@ jobs:
                {'IOHIDSystem/'+name:'more/'+name for name in ['OSStackRetain.h','IOHIDevicePrivateKeys.h','IOHIDPrivate.h','IOHIDWorkLoop.h']})
             populate(xnu,ASSETS['xnu.tgz'][1],XNU,{
               'iokit/IOKit/IOUserClient.h':'internal/IOKit/IOUserClient.h',
+              'libkern/libkern/c++/OSValueObject.h':'more/libkern/c++/OSValueObject.h',
+              'libkern/os/cpp_util.h':'more/os/cpp_util.h',
               'iokit/IOKit/IOSyncer.h':'more/IOKit/IOSyncer.h',
               'iokit/IOKit/IOUserServer.h':'more/IOKit/IOUserServer.h',
               'iokit/IOKit/IOKitKeysPrivate.h':'more/IOKit/IOKitKeysPrivate.h',
@@ -744,6 +746,42 @@ jobs:
                 target.write_bytes(t.extractfile(item).read())
                 files.append(target)
             return files
+          def matched_family(arc,dst):
+            import tarfile
+            check(digest(arc)==EVENT_PIN,'Unrecognized matched family')
+            chosen=['IOHIDEvent','IOHIDEventServiceQueue','IOHIDEventServiceUserClient']
+            paths={}
+            with tarfile.open(arc,'r:gz') as package:
+              for entry in package:
+                if not entry.isfile():continue
+                top,name=entry.name.split('/',1)
+                check(top=='IOHIDFamily-'+EVENT,'Archive top')
+                if re.fullmatch(r'IOHIDFamily/[a-zA-Z0-9_]+\.h',name):
+                  to='IOKit/hid/'+Path(name).name
+                elif re.fullmatch(r'IOHIDSystem/IOKit/hidsystem/[a-zA-Z0-9_]+\.h',name):
+                  to='IOKit/hidsystem/'+Path(name).name
+                elif re.fullmatch(r'IOHIDSystem/[a-zA-Z0-9_]+\.h',name):
+                  to='system/'+Path(name).name
+                elif name in {'IOHIDFamily/'+q+'.cpp' for q in chosen}:
+                  to=Path(name).name
+                else:continue
+                check(to not in paths and 0<entry.size<600000 and (dst/to).resolve().is_relative_to(dst.resolve()),'Matched input')
+                f=dst/to
+                f.parent.mkdir(exist_ok=True,parents=True)
+                f.write_bytes(package.extractfile(entry).read())
+                paths[to]=digest(f)
+            check(all(k+'.cpp' in paths for k in chosen) and len(paths)>50,'Missing matching sources')
+            return [dst/(k+'.cpp') for k in chosen],dict(revision=EVENT,count=len(paths),
+                  signature=hashlib.sha256(json.dumps(paths,sort_keys=True).encode()).hexdigest())
+          def task_declaration(arc,target):
+            import tarfile
+            check(digest(arc)==ASSETS['xnu.tgz'][1],'XNU revision')
+            with tarfile.open(arc,'r:gz') as t:
+              source=t.extractfile(XNU+'/osfmk/kern/task.h').read()
+            proto=re.findall(rb'(?m)^extern[ \t]+void[ \t]+\*get_bsdtask_info\(task_t\);$',source)
+            check(len(proto)==1,'Missing task prototype')
+            target.write_bytes(b'#include <kern/task.h>\n#ifdef KERNEL_PRIVATE\nextern "C" {\n'+proto[0]+b'\n}\n#endif\n')
+            return digest(target)
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -845,6 +883,7 @@ jobs:
               run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
                    '--max-time','180','-o',root/name,url],565)
             report['supplement']=supplement(root/'xnu.tgz',source,root/'usage.tgz',root)
+            report['task_declaration']=task_declaration(root/'xnu.tgz',root/'TaskPrototype.h')
             report['events']=public_events(root/'events.tgz',root/'events')
             math=sdk/'usr/include/math.h'
             if math.is_file():
@@ -875,6 +914,7 @@ jobs:
                 opts+=['-idirafter',base/'IOKit/hid','-idirafter',base/'IOKit/hidsystem']
               else:
                 opts+=['-idirafter',work/'GTrace/Kernel','-idirafter',base/'IOKit/graphics/tl']
+              if f.stem=='IOHIDEventServiceUserClient':opts+=['-include',root/'TaskPrototype.h']
               result=compile_file(key,f,opts)
               row=report['providers'][f.stem]=dict(source=original,compiled=False)
               if result:
@@ -897,6 +937,32 @@ jobs:
                 if i:check(first==info,'Provider link changed')
                 else:first=info
               report['combined']=dict(object=info,repeat=True,inputs=len(files)+len(built))
+            subset=root/'same'
+            event_files,report['event_series']=matched_family(root/'events.tgz',subset)
+            prior=report['matched']={}
+            for f in event_files:
+              opts=[*cxx,'-DKERNEL_PRIVATE=1','-I',root/'internal','-I',subset,
+                    '-I',subset/'IOKit/hid','-I',subset/'IOKit/hidsystem','-I',subset/'system','-idirafter',root/'more']
+              if f.stem=='IOHIDEventServiceUserClient':opts+=['-include',root/'TaskPrototype.h']
+              key='Series'+f.stem
+              trial=compile_file(key,f,opts)
+              item=prior[f.stem]=dict(source=digest(f),compiled=False)
+              if trial:
+                obj=root/(key+'.o')
+                definitions=sum(f.stem in line for line in run([*xc,'nm','-gU',obj]).splitlines())
+                check(definitions>0,'Matched class missing')
+                item.update(compiled=True,definitions=definitions,object=trial[0],warnings=trial[2])
+            if all(x['compiled'] for x in prior.values()):
+              result=root/'Matched.o'
+              for i in range(2):
+                result.unlink(missing_ok=True)
+                run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',
+                      *[root/('Series'+n+'.o') for n in sorted(prior)],'-o',result])
+                info=mac_header(result)
+                check(info['subtype']=='0xc0000002','Matched ABI')
+                if i:check(first==info,'Matched link changed')
+                else:first=info
+              report['matched_link']=dict(object=info,repeat=True,inputs=len(prior))
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def main():
