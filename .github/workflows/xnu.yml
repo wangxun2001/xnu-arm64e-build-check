@@ -11,7 +11,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
-      - name: Seven objects and partial link only
+      - name: XNU macOS component lists and strict link
         shell: bash
         run: |
           set -euo pipefail
@@ -51,7 +51,7 @@ jobs:
           XNU = 'xnu-ac9718fb1af618d5ce8678d0dc6e8a58f252216f'
           AV = 'AvailabilityVersions-933f9360f1b70dfbda5548386a3d65e0358b4f7d'
           TITLE = 'mach.development.bcm2837'
-          TARGET = 'arm64e-apple-ios27.0'
+          TARGET = 'arm64e-apple-macos27.3'
           PATCHED = {
             'config/MASTER.arm64.bcm2837', 'makedefs/MakeInc.def', 'osfmk/arm64/proc_reg.h',
             'pexpert/pexpert/arm64/BCM2837.h', 'pexpert/pexpert/arm64/Makefile',
@@ -154,13 +154,14 @@ jobs:
                   src/'libkern', src/'pexpert', src/'iokit', root/'ksdk/usr/local/include',
                   src/'EXTERNAL_HEADERS', src/'osfmk/libsa']
             obj = dest/'firehose_buffer.o'
-            execute(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', TARGET, '-std=gnu11',
+            execute(['xcrun', '--sdk', 'macosx', 'clang', '-target', TARGET, '-std=gnu11',
                  '-Os', '-ffreestanding', '-mkernel', '-nostdinc', '-DKERNEL=1',
                  '-DDISPATCH_USE_DTRACE=0', '-DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1',
                  '-DOS_ATOMIC_CONFIG_STARVATION_FREE_ONLY=0', *['-I'+str(p) for p in includes],
                  '-idirafter', sdk/'usr/include', '-c', dispatch/'src/firehose/firehose_buffer.c',
                  '-o', obj], root, env)
-            info = verify_macho(obj, 1)
+            info = mac_header(obj)
+            check(info['subtype']=='0xc0000002','logging library ABI')
             archive = dest/'libfirehose_kernel.a'
             execute(['xcrun', 'libtool', '-static', '-o', archive, obj], root, env)
             check('_firehose_buffer_create' in execute(['xcrun', 'nm', '-g', archive], root, env),
@@ -189,14 +190,6 @@ jobs:
               s = f.read_text()
               check(s.count(old)==1, 'focus version')
               with f.open('w') as out: out.write(s.replace(old, new))
-            change(src/'Makefile', 'COMP_SUBDIRS_ARM64 = $(ALL_SUBDIRS)', 'COMP_SUBDIRS_ARM64 = bsd osfmk')
-            for sub, targets in GROUPS.items():
-              for tail in ('filelist', 'libfilelist'):
-                change(src/sub/'conf/Makefile.template', 'do_all: $(COMPONENT).'+tail, 'do_all: '+targets)
-            for t in ('do_build_kernel','do_build_kernel_dSYM','do_build_compile_commands_json'):
-              change(src/'makedefs/MakeInc.kernel','do_build_all:: '+t+'\n',
-                     'ifneq ($(FOCUS),1)\ndo_build_all:: '+t+'\nendif\n')
-            cmd.append('FOCUS=1')
             f=src/'osfmk/arm/pmap/pmap.c'
             check(digest(f)=='90312d444fae75ef692106aa0ce755bfcf046395fe39d0c8bda72077d2adb9f0','pmap version')
             change(f,'#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>',
@@ -216,8 +209,7 @@ jobs:
               'static_assert(_COMM_PAGE64_NESTING_START+_COMM_PAGE64_NESTING_SIZE==MACH_VM_MIN_GPU_CARVEOUT_ADDRESS);\n'
               'static_assert(MACH_VM_MAX_GPU_CARVEOUT_ADDRESS<MACH_VM_MAX_ADDRESS);\n'
               '#else\n'+rule+'\n#endif')
-            i=next(i for i,s in enumerate(cmd) if s.startswith('CFLAGS_EXTRA='))
-            cmd[i]+=' -DHAS_APPLE_PAC=1 -march=armv8.3-a'
+            cmd.append('MACHINE_FLAGS_ARM64_BCM2837=-DARM64_BOARD_CONFIG_BCM2837 -DHAS_APPLE_PAC=1 -march=armv8.3-a')
             cmd.extend(['-k', 'BUILD_WERROR=0'])
           def prepare_build(root):
             for name in ('obj', 'sym', 'dst', 'obj/DEVELOPMENT_ARM64_BCM2837', 'obj/SETUP/config'):
@@ -229,8 +221,8 @@ jobs:
             extra = root/'ksdk/usr/local/include'
             def flags(paths):
               return ' '.join('-I'+str(p) for p in paths if p.is_dir())
-            return ['make', 'build', 'SDKROOT=iphoneos', 'HOST_SDKROOT=macosx',
-                'SDKVERSION=27.0', 'PLATFORM_FOR_CONFIG=MacOSX', 'ARCH_CONFIGS=ARM64',
+            return ['make', 'build', 'SDKROOT=macosx', 'HOST_SDKROOT=macosx',
+                'SDKVERSION=27.3', 'PLATFORM_FOR_CONFIG=MacOSX', 'ARCH_CONFIGS=ARM64',
                 'INCFLAGS_SDK='+flags([extra/'kernel', extra]+dirs[:3]),
                 'INCFLAGS_PLATFORM='+flags(dirs[3:]+[extra/'platform']),
                 'KERNEL_SDKROOT='+str(root/'ksdk'), 'ARM64_LARGE_MEMORY=0',
@@ -274,7 +266,7 @@ jobs:
                     if name == b'__text' and nbytes and pos <= start and start+nbytes <= pos+length:
                       executable = True
               off += n
-            check(off == end and versions == [(2, 27 << 16)], 'Expected iOS 27.0 deployment')
+            check(off == end and versions == [(1, 0x1b0300)] and sub==0xc0000002, 'Expected macOS 27.3 kernel ABI')
             if filetype == 2:
               check(executable and b'Darwin Kernel Version ' in data, 'No XNU executable evidence')
             return {'sha256': digest(path), 'bytes': len(data), 'target': TARGET, 'filetype': kind}
@@ -284,38 +276,6 @@ jobs:
                     if p.is_file() and not p.is_symlink() and '.dSYM' not in str(p)]
             check(len(candidates) == 1, f'Expected one fresh kernel in OBJROOT, found {len(candidates)}')
             return verify_macho(candidates[0], 2)
-          def diagnostics(src, root, env, report):
-            headers = ('IOKit/coreanalytics/CoreAnalyticsHub.h','IOKit/graphics/IOFramebuffer.h',
-                   'IOKit/hid/IOHIDEventTypes.h','IOKit/hid/IOHIDDevice.h','IOKit/IOSurface/IOSurface.h','arm64/ppl/sart.h')
-            found = {}
-            for sdk in ('macosx', 'iphoneos'):
-              path = Path(execute(['xcrun', '--sdk', sdk, '--show-sdk-path'], root, env))
-              if sdk == 'iphoneos':
-                iphone = path
-              roots = [path/'usr/local/include/kernel', path/'usr/include',
-                   path/'System/Library/Frameworks/Kernel.framework/Headers',
-                   path/'System/Library/Frameworks/Kernel.framework/PrivateHeaders']
-              found[sdk] = {h: any((folder/h).is_file() for folder in roots) for h in headers}
-            report['sdk_header_paths'] = found
-            report['source_paths'] = {h: any((src/folder/h).is_file() for folder in
-                          ('EXTERNAL_HEADERS', 'osfmk', 'libkern', 'bsd')) for h in headers}
-            config = root / 'config-probe.cpp'
-            config.write_text('#include <ptrauth.h>\n'
-                      'struct R { void *__ptrauth(ptrauth_key_process_independent_data, 1, '
-                      'ptrauth_string_discriminator("probe"), "authenticates-null-values") value; };\n'
-                      'void *read_field(R *item) { return item->value; }\n')
-            proc = subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang++', '-target', TARGET,
-                         '-ffreestanding', '-std=gnu++17', '-c', config, '-o', root/'config-probe.o'],
-                        cwd=root, env=env, timeout=60, capture_output=True, text=True)
-            report['qualifier_probe_exit'] = proc.returncode
-            if proc.returncode:
-              for line in proc.stderr.splitlines()[:4]:
-                print('  |', line[:320])
-            else:
-              report['qualifier_probe'] = verify_macho(root/'config-probe.o', 1)
-            print('Preflight', json.dumps(report), flush=True)
-            return iphone
-          MAC='arm64e-apple-macos27.3'
           def mac_header(f):
             b=f.read_bytes()
             magic,cpu,sub,kind,n,size,flags,pad=struct.unpack_from('<8I',b)
@@ -336,74 +296,54 @@ jobs:
               pos+=length
             check(pos==end and len(v)==1 and v[0][:2]==[1,0x1b0300],'Expected macOS 27.3')
             return dict(subtype=hex(sub),version=v[0],bytes=len(b),sha256=digest(f))
-          def mac_args(entry,out,sdk):
-            args=entry['arguments']
-            check(Path(args[0]).name.startswith('clang') and args.count('-o')==1 and args.count('-c')==1,'CC database')
-            result=[]
-            tail=iter(args[1:])
-            for a in tail:
-              if a in ('-o','-MF','-MT','-MQ','-MJ','-isysroot','-target','--target','-arch'):
-                next(tail)
-              elif a not in ('-MD','-MMD','-MP') and not a.startswith(('--target=','-miphoneos-version-min=','-mios-version-min=','-mtargetos=ios')):
-                result.append(a)
-            check(entry['file'] in result and ('-DHAS_APPLE_PAC=1' in result or ['-D','HAS_APPLE_PAC=1'] in [result[i:i+2] for i in range(len(result)-1)]) and '-march=armv8.3-a' in result,'Preserved flags')
-            check(not any('apple-ios' in s or s.startswith(('-DTARGET_OS_','-UTARGET_OS_')) for s in result),'Platform conflict')
-            return [*result,'-target',MAC,'-isysroot',sdk,'-o',out]
-          def mac_build(root,env,files,report):
-            d=root/'mac-replay'
-            d.mkdir()
-            sdk=execute(['xcrun','--sdk','macosx','--show-sdk-path'],d,env)
-            cc=['xcrun','--sdk','macosx','clang']
-            proof=report['mac_replay']=dict(target=MAC,tests=[],objects={},linked=False,executed=False)
-            src=d/'arithmetic.c'
-            src.write_text('unsigned twice(unsigned x) { return x+x; }\n')
-            selected=None
-            opt='-fptrauth-kernel-abi-version'
-            modes=[[],['-mkernel'],[opt],['-mkernel',opt],['-Xclang',opt],['-mkernel','-Xclang',opt]]
-            for i,flags in enumerate(modes):
-              obj=d/('probe%d.o'%i)
-              p=subprocess.run([*cc,'-target',MAC,'-ffreestanding',*flags,'-c',src,'-o',obj],
-                  env=env,cwd=d,capture_output=True,text=True,timeout=60)
-              row=dict(flags=flags,exit=p.returncode)
-              if p.returncode:
-                row['reason']=p.stderr.replace(str(root),'<build>')[:160]
-              else:
-                row.update(mac_header(obj))
-                if row['subtype']=='0xc0000002' and selected is None:selected=flags
-              proof['tests'].append(row)
-            print('Deployment comparison',json.dumps(proof),flush=True)
-            check(selected is not None,'No matching kernel ABI from Apple Clang')
-            proof['selected']=selected
-            outputs=[]
-            for obj in sorted(files):
-              path=obj.with_suffix('.o.json')
-              check(path.is_file(),obj.name+' compiler record unavailable')
-              row=json.loads(path.read_text().strip().rstrip(','))
-              wd=Path(row['directory'])
-              check(wd.resolve().is_relative_to(root.resolve()) and
-                    (wd/row['file']).resolve().is_relative_to(root.resolve()) and
-                    (wd/row['output']).resolve()==obj.resolve(),'Compiler record scope')
-              dst=d/obj.name
-              cmd=[*cc,*mac_args(row,dst,sdk),*selected]
-              first=None
-              for _ in range(2):
-                dst.unlink(missing_ok=True)
-                execute(cmd,wd,env,210)
-                meta=mac_header(dst)
-                check(meta['subtype']=='0xc0000002' and (first is None or meta==first),'Inconsistent macOS compilation')
-                first=meta
-              proof['objects'][dst.name]=dict(meta,repeat_equal=True)
-              outputs.append(dst)
-            check(len(outputs)==len(proof['objects'])==7,'macOS inputs')
-            merged=d/'subset.o'
+          COMPONENTS='osfmk bsd libkern iokit pexpert libsa security san'.split()
+          def inspect_components(root,target,objects,env,r):
+            r['target_objects']=len(objects)
+            by_name={}
+            versions={}
+            bad={}
+            for f in sorted(objects):
+              key=str(f.relative_to(target))
+              try:
+                meta=mac_header(f)
+                by_name[f.resolve()]=meta
+                tag=str(meta['version'])+' '+meta['subtype']
+                versions[tag]=versions.get(tag,0)+1
+                if f.name in ' '.join(GROUPS.values()).split():
+                  r['focus_objects'][f.name]=meta
+              except (ValueError,RuntimeError,struct.error) as e:
+                bad[key]=str(e)[:100]
+            r.update(versions=versions,nonmatching=len(bad),other_examples=dict(list(bad.items())[:8]))
+            ordered=[]
+            counts=r['lists']={}
+            for sub in COMPONENTS:
+              f=target/sub/'DEVELOPMENT'/(sub+'.filelist')
+              if not f.exists():
+                counts[sub]=None
+                continue
+              entries=[Path(x).resolve() for x in f.read_text().splitlines() if x.strip()]
+              check(all(p.is_relative_to(target.resolve()) and p in by_name for p in entries),sub+' non-macOS input')
+              counts[sub]=len(entries)
+              ordered.extend(entries)
+            print('Component lists',counts,versions,'mismatched',len(bad),flush=True)
+            r['listed']=len(ordered)
+            r['unique_listed']=len(set(ordered))
+            check(None not in counts.values(),'Incomplete component lists')
+            check(1000<=len(ordered)==len(set(ordered)),'Input count')
+            check(all(by_name[p]['subtype']=='0xc0000002' for p in ordered),'Non-kernel ABI in lists')
+            check(set(' '.join(GROUPS.values()).split())<={p.name for p in ordered},'Missing original subset')
+            r['order_sha256']=hashlib.sha256(''.join(str(f.relative_to(target.resolve()))+' '+by_name[f]['sha256']+'\n' for f in ordered).encode()).hexdigest()
+            filelist=root/'inputs.list'
+            filelist.write_text(''.join(str(f)+'\n' for f in ordered))
+            merged=root/'combined.o'
             for i in range(2):
               merged.unlink(missing_ok=True)
               execute(['xcrun','--sdk','macosx','ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',
-                       '-o',merged,*outputs],d,env)
+                       '-filelist',filelist,'-o',merged],root,env,300)
               current=mac_header(merged)
-              if not i:proof['partial']=current
-              check(current==proof['partial'] and current['subtype']=='0xc0000002','macOS partial link')
-            proof['partial_repeat_equal']=True
+              if not i:r['partial']=current
+              check(current==r['partial'] and current['subtype']=='0xc0000002','macOS partial link')
+            r['partial_repeat_equal']=True
           def run(root, env, report):
             report['host'] = platform.machine()
             check(platform.system() == 'Darwin' and report['host'] == 'x86_64', 'Intel Mac required')
@@ -411,7 +351,7 @@ jobs:
             report['macos'] = execute(['sw_vers', '-productVersion'], root, env)
             report['xcode'] = execute(['xcodebuild', '-version'], root, env)
             check(report['xcode'].startswith('Xcode 26.6'), 'Xcode 26.6 required')
-            for sdk in ('macosx', 'iphoneos'):
+            for sdk in ('macosx',):
               version = execute(['xcrun', '--sdk', sdk, '--show-sdk-version'], root, env)
               report[sdk] = version
               check(version.split('.')[0] == '26', 'Unmatched SDK: ' + sdk)
@@ -423,20 +363,20 @@ jobs:
             report['sources_verified'] = True
             report['missing_in_source'] = [n for n in MISSING if not (src/'osfmk/arm64'/n).exists()]
             env['XNU_AVAILABILITY_PL'] = str(av)
-            check(execute(['xcrun', '--sdk', 'iphoneos', '--find', 'clang'], root, env), 'Missing clang')
+            check(execute(['xcrun', '--sdk', 'macosx', '--find', 'clang'], root, env), 'Missing clang')
             probe = root / 'sample.c'
             probe.write_text('int xnu_compile_check(void) { return 1; }\n')
-            execute(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', TARGET, '-ffreestanding',
+            execute(['xcrun', '--sdk', 'macosx', 'clang', '-target', TARGET, '-mkernel','-ffreestanding',
                  '-c', probe, '-o', root/'sample.o'], root, env)
             report['compiler_probe'] = verify_macho(root/'sample.o', 1)
-            sdk = diagnostics(src, root, env, report)
+            sdk = Path(execute(['xcrun', '--sdk', 'macosx', '--show-sdk-path'],root,env))
             try:
               report['logging_library'] = logging_library(src, root, sdk, env)
             except (RuntimeError, subprocess.SubprocessError) as exc:
               report['logging_error'] = str(exc)[:200]
             command = make_args(root, sdk)
             focus(src, command)
-            report['scope']='HW PAuth, unresolved PMAP imports'
+            report['scope']='Public Mac reference, HW PAuth, external PMAP services, no installation'
             report['focus_objects'] = {}
             report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
             prepare_build(root)
@@ -468,19 +408,7 @@ jobs:
                     build.wait(timeout=10)
                 report.update(make_exit=124, timeout=True)
             objects = [p for p in target.rglob('*') if p.suffix in ('.o', '.cpo') and p.is_file()]
-            check_rules(target, report)
-            report['target_objects'] = len(objects)
-            report['arm64e_objects'] = 0
-            for path in objects:
-              with path.open('rb') as f:
-                h = f.read(16)
-              if len(h) == 16:
-                magic, cpu, sub, kind = struct.unpack('<4I', h)
-                if (magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, 1):
-                  report['arm64e_objects'] += 1
-                  if path.name in ' '.join(GROUPS.values()).split():
-                    report['focus_objects'][path.name] = verify_macho(path, 1)
-            report['other_objects'] = report['target_objects'] - report['arm64e_objects']
+            check_rules(target,report)
             tool = root/'obj/SETUP/config/config'
             report['config_signed'] = tool.is_file() and subprocess.run(
               ['codesign', '--verify', '--strict', tool], cwd=root, env=env, capture_output=True).returncode == 0
@@ -489,11 +417,11 @@ jobs:
               tail, errors, headers = deque(maxlen=10), {}, set()
               for line in reader:
                 line = line.rstrip().replace(str(root), '<build>')
-                tail.append(line[-450:])
+                tail.append(line[-350:])
                 name = re.search(r"fatal error: '([^']+)' file not found", line)
                 if name:
                   headers.add(name[1][:120])
-                hit = re.search(r'error:|No rule to make|not found|No such file|Undefined symbols', line, re.I)
+                hit = re.search(r'error:|No rule to make|not found|No such file|Undefined symbols|Undefined symbol|ld: |Error [0-9]+|referenced from', line, re.I)
                 if hit:
                   errors.setdefault(line[hit.start():][:200], line[-450:])
               report['unique_diagnostics'] = len(errors)
@@ -501,6 +429,7 @@ jobs:
               report['missing_sources_in_errors'] = [n for n in MISSING if any(n in e for e in errors)]
               for line in list(errors.values())[:60] + list(tail):
                 print('  |', line)
+            inspect_components(root,target,objects,env,report)
             if report['config_signed']:
               report['independent_amcc_rules'] = control(src, root, env)
               check(not report['independent_amcc_rules'], 'AMCC mismatch')
@@ -508,13 +437,9 @@ jobs:
                 not any(report['missing_rules'].values()),'Machine config')
             check(set(report['focus_objects'])==set(' '.join(GROUPS.values()).split()),'Incomplete object set')
             check(report['make_exit']==0,'Other make errors')
-            files=[p for p in objects if p.name in report['focus_objects']]
-            check(len(files)==7,'Object set')
-            obj=root/'subset.o'
-            execute(['xcrun','ld','-r','-arch','arm64e','-platform_version','ios','27.0','27.0','-o',obj,*files],root,env)
-            report['partial_only']=verify_macho(obj,1)
-            check(report['qualifier_probe_exit'] == 0, 'Compiler extension check failed')
-            mac_build(root,env,files,report)
+            check(not report.get('logging_error'),'Logging library build failed')
+            report['kernel'] = inspect_result(root,report['make_exit'])
+            report['reference_kernel_linked']=True
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
             report = {'reference_kernel_linked': False, 'device_tested': False,
