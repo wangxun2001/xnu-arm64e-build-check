@@ -209,6 +209,20 @@ jobs:
               'static_assert(_COMM_PAGE64_NESTING_START+_COMM_PAGE64_NESTING_SIZE==MACH_VM_MIN_GPU_CARVEOUT_ADDRESS);\n'
               'static_assert(MACH_VM_MAX_GPU_CARVEOUT_ADDRESS<MACH_VM_MAX_ADDRESS);\n'
               '#else\n'+rule+'\n#endif')
+            # Two public service entries only. Keep platform requirements external.
+            # Source comparison: UniXNU/UniXNU 0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff
+            h=f.with_suffix('.h')
+            check(digest(h)=='90eb47769ca63b300cb4f589c6121a2bb1553c0f704b10c5af2e042cc4d8bc55','scheduler header')
+            with f.open('a') as out:
+              out.write('\n#if SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT)\n'
+                        'bool pmap_pending_preemption(void) { return _pmap_pending_preemption_real(); }\n'
+                        '#else\n#error Different scheduler profile\n#endif\n')
+            s=src/'osfmk/arm64/caches_asm.s'
+            check(digest(s)=='1ee90140c81655f6e5eced4049f0887e3f75f6d8e77a491c8a36531e3db6d328','assembly')
+            point='\nLEXT(CleanPoC_DcacheRegion_internal)\n'
+            entry='CleanPoC_DcacheRegion_Force_nopreempt_nohid'
+            change(s,point,'\n#if !defined(APPLE_ARM64_ARCH_FAMILY)\n\t.globl EXT('+entry+')\nLEXT('+entry+')\n'
+                   '#else\n#error Different cache architecture\n#endif'+point)
             cmd.append('MACHINE_FLAGS_ARM64_BCM2837=-DARM64_BOARD_CONFIG_BCM2837 -DHAS_APPLE_PAC=1 -march=armv8.3-a')
             cmd.extend(['-k', 'BUILD_WERROR=0'])
           def prepare_build(root):
@@ -231,7 +245,7 @@ jobs:
                 'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',
                 'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=DEVELOPMENT',
                 'RC_DARWIN_KERNEL_VERSION=25.5.0', 'RC_ProjectSourceVersion=12377.121.6',
-                'KERNEL_BUILDS_IN_PARALLEL=1', 'BUILD_LTO=0', 'MAKEJOBS=-j2', '-j2',
+                'KERNEL_BUILDS_IN_PARALLEL=1', 'BUILD_LTO=0', 'MAKEJOBS=-j3', '-j3',
                 'OBJROOT='+str(root/'obj'), 'DSTROOT='+str(root/'dst'), 'SYMROOT='+str(root/'sym')]
           def check_rules(target, report):
             paths = sorted(target.rglob('Makefile'))
@@ -297,6 +311,9 @@ jobs:
             check(pos==end and len(v)==1 and v[0][:2]==[1,0x1b0300],'Expected macOS 27.3')
             return dict(subtype=hex(sub),version=v[0],bytes=len(b),sha256=digest(f))
           COMPONENTS='osfmk bsd libkern iokit pexpert libsa security san'.split()
+          def missing_symbol(line):
+            m=re.fullmatch(r'\s*"(_[A-Za-z0-9_.$]+)", referenced from:\s*',line)
+            return m[1] if m else None
           def inspect_components(root,target,objects,env,r):
             r['target_objects']=len(objects)
             by_name={}
@@ -344,6 +361,10 @@ jobs:
               if not i:r['partial']=current
               check(current==r['partial'] and current['subtype']=='0xc0000002','macOS partial link')
             r['partial_repeat_equal']=True
+            symbols=execute(['xcrun','nm','-g',merged],root,env)
+            r['entries']={k:any(l.endswith(' T '+k) for l in symbols.splitlines())
+               for k in ('_CleanPoC_DcacheRegion_Force_nopreempt_nohid','_pmap_pending_preemption')}
+            check(all(r['entries'].values()),'service definitions')
           def run(root, env, report):
             report['host'] = platform.machine()
             check(platform.system() == 'Darwin' and report['host'] == 'x86_64', 'Intel Mac required')
@@ -415,8 +436,11 @@ jobs:
             with log.open(errors='replace') as reader:
               from collections import deque
               tail, errors, headers = deque(maxlen=10), {}, set()
+              unresolved=set()
               for line in reader:
                 line = line.rstrip().replace(str(root), '<build>')
+                symbol=missing_symbol(line)
+                if symbol:unresolved.add(symbol)
                 tail.append(line[-350:])
                 name = re.search(r"fatal error: '([^']+)' file not found", line)
                 if name:
@@ -424,6 +448,7 @@ jobs:
                 hit = re.search(r'error:|No rule to make|not found|No such file|Undefined symbols|Undefined symbol|ld: |Error [0-9]+|referenced from', line, re.I)
                 if hit:
                   errors.setdefault(line[hit.start():][:200], line[-450:])
+              report['link_missing']=sorted(unresolved)
               report['unique_diagnostics'] = len(errors)
               report['missing_headers'] = sorted(headers)[:40]
               report['missing_sources_in_errors'] = [n for n in MISSING if any(n in e for e in errors)]
