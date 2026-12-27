@@ -593,6 +593,58 @@ jobs:
               data=data.replace(before,after)
             src.write_bytes(data)
             return digest(src)
+          GRAPH_REV='76285384ff0ce63965a21b8023bf6d7e447fcc19'
+          GRAPH_PIN='4e80f224f2a174167388e06b4d1911ed8b80e39b925b3dd59d8310cfcef96241'
+          def providers(archive,hid,dst):
+            import tarfile
+            gfx=['IOGraphicsDevice','IOBootFramebuffer']
+            inputs=['IOHIDDevice','IOHIDInterface','IOHIDElementPrivate','IOHIDEventService',
+                    'IOHIDDeviceElementContainer','IOHIDElementContainer','IOHIDActionQueue','IOHIDEventSource',
+                    'IOHIDEventQueue','IOHIDReportElementQueue','IOHIDUtility']
+            items={}
+            for file,prefix,pin,names,folder in [(archive,'IOGraphics-'+GRAPH_REV+'/',GRAPH_PIN,gfx,'IOGraphicsFamily/'),
+                                                  (hid,'IOHIDFamily-'+HID_REV+'/',HID_PIN,inputs,'IOHIDFamily/')]:
+              check(digest(file)==pin,'Unrecognized source archive')
+              required={folder+n+'.cpp' for n in names}
+              with tarfile.open(file,'r:gz') as t:
+                for info in t:
+                  if not info.isfile():continue
+                  check(info.name.startswith(prefix),'Archive root')
+                  rel=info.name[len(prefix):]
+                  if rel in required:
+                    target=folder+Path(rel).name
+                  elif file==archive and rel in ('IOGraphicsFamily/IOBootFramebuffer.h','IOGraphicsFamily/IOGraphicsKTrace.h',
+                        'IOGraphicsFamily/IOKit/graphics/IOGraphicsDevice.h','IOGraphicsFamily/IOKit/graphics/GTraceTypes.hpp',
+                        'GTrace/Kernel/GTrace.hpp'):
+                    target=rel
+                  elif file==archive and re.fullmatch(r'IOGraphicsFamily/IOKit/graphics/tl/(_config|iolocks|osmemory|osutility)',rel):
+                    target=rel
+                  elif file==hid and re.fullmatch(r'IOHIDFamily/[A-Za-z0-9_]+\.h',rel):
+                    target='IOHIDFamily/IOKit/hid/'+Path(rel).name
+                  elif file==hid and re.fullmatch(r'IOHIDSystem/IOKit/hidsystem/[A-Za-z0-9_]+\.h',rel):
+                    target='IOHIDFamily/IOKit/hidsystem/'+Path(rel).name
+                  else:continue
+                  check(0<info.size<2000000 and target not in items and (dst/target).resolve().is_relative_to(dst.resolve()),
+                        'Unexpected source entry')
+                  obj=dst/target
+                  obj.parent.mkdir(parents=True,exist_ok=True)
+                  obj.write_bytes(t.extractfile(info).read())
+                  items[target]=digest(obj)
+              check(required<=items.keys(),'Incomplete source set')
+            return sorted(dst.glob('*Family/*.cpp')),dict(graphics=GRAPH_REV,inputs=len(items),sha256=hashlib.sha256(
+                  json.dumps(items,sort_keys=True).encode()).hexdigest())
+          def overrides(text):
+            match=re.search("(?m)^Vtable for 'FrameworkCheck' "+r"\((\d+) entries\)\.\n(.*?)(?:\n\n|\Z)",text,re.S)
+            check(match,'Missing public declaration report')
+            entries=[s for i,s in re.findall(r'^\s*(\d+) \| (.+)$',match[2],re.M) if 96<=int(i)<104]
+            check(len(entries)==8,'Missing public property methods')
+            owners=[]
+            for s in entries:
+              m=re.search(r'(\w+)::(\w+)\(',s)
+              check(m and m[2] in ('getProperty','copyProperty','dictionaryWithProperties','serializeProperties',
+                                   'setProperties','getParentIterator'),'Unexpected public declaration')
+              owners.append('::'.join(m.groups()))
+            return owners
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -636,6 +688,7 @@ jobs:
                 if not i: first=record
                 else:check(record==first,'Nonrepeatable compiler output: '+key)
               return data,result.stdout,result.stderr.count('warning:')
+            declarations={}
             for name,header in [('IOService','IOKit/IOService.h'),('IOHIDDevice','IOKit/hid/IOHIDDevice.h'),
                                 ('IOFramebuffer','IOKit/graphics/IOFramebuffer.h')]:
               if not (kh/header).is_file():
@@ -646,6 +699,7 @@ jobs:
               x=compile_file(name,src,['-std=gnu++17','-fno-rtti','-fno-exceptions','-Xclang','-fdump-vtable-layouts',
                                             '-Xclang','-fdump-record-layouts'])
               if x:
+                declarations[name]=x[1]
                 report['classes'][name]=dict(object=x[0],header_sha256=digest(kh/header),warnings=x[2])
                 try:report['classes'][name].update(class_facts(x[1],name))
                 except RuntimeError as e:report['errors'][name]=[str(e)]
@@ -674,6 +728,49 @@ jobs:
                 if not i:first=info
                 else:check(info==first,'Partial link changed')
               report.update(partial=info,partial_repeat_equal=True)
+            extra=root/'graphics.tgz'
+            run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                 '--max-time','90','-o',extra,'https://codeload.github.com/apple-oss-distributions/IOGraphics/tar.gz/'+GRAPH_REV],300)
+            work=root/'providers'
+            cpp,report['sources']=providers(extra,source,work)
+            report['property_methods']={k:overrides(v) for k,v in declarations.items()}
+            report['providers']={}
+            for name in ('AssertMacros.h',):
+              pub=sdk/'usr/include'/name
+              if pub.is_file() and not (kh/name).exists():
+                (availability/name).write_bytes(pub.read_bytes())
+                report['availability_extra']=digest(pub)
+            cxx=['-std=gnu++17','-fno-rtti','-fno-exceptions']
+            for f in cpp:
+              base=f.parent
+              key='Source'+f.stem
+              opts=[*cxx,'-idirafter',base]
+              if base.name=='IOHIDFamily':
+                opts+=['-idirafter',base/'IOKit/hid','-idirafter',base/'IOKit/hidsystem']
+              else:
+                opts+=['-idirafter',work/'GTrace/Kernel','-idirafter',base/'IOKit/graphics/tl']
+              result=compile_file(key,f,opts)
+              row=report['providers'][f.stem]=dict(source=digest(f),compiled=False)
+              if result:
+                obj=root/(key+'.o')
+                symbols=run([*xc,'nm','-gU',obj])
+                definitions=[s for s in symbols.splitlines() if f.stem in s]
+                row.update(object=result[0],warnings=result[2],definitions=len(definitions))
+                if not definitions:
+                  report['errors'][key]=['Empty class or no matching external definition']
+                else:row['compiled']=True
+            built=[root/('Source'+n+'.o') for n,v in sorted(report['providers'].items()) if v['compiled']]
+            if built and 'partial' in report:
+              result=root/'Inputs.o'
+              for i in range(2):
+                result.unlink(missing_ok=True)
+                run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',linked,*built,'-o',result])
+                info=mac_header(result)
+                check(info['subtype']=='0xc0000002','Inconsistent public provider ABI')
+                if i:check(first==info,'Provider link changed')
+                else:first=info
+              report['combined']=dict(object=info,repeat=True,inputs=len(files)+len(built))
+            check(len(cpp)==13 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
