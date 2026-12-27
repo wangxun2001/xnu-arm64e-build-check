@@ -546,7 +546,24 @@ jobs:
             def signature(data):return hashlib.sha256(('\n'.join(data)+'\n').encode()).hexdigest()
             # Compare public declarations only. No binary content or addresses are logged.
             return dict(size=int(base[1]),alignment=int(base[3]),slots=len(members),marker=marker[0],
-                  declared=signature(members),inherited=signature(members[4:]),reserved=sum('_RESERVED' in s for s in members))
+                  declared=signature(members),inherited=signature(members[4:]),reserved=sum('_RESERVED' in s for s in members),
+                  method_groups=[signature(members[i:i+8]) for i in range(0,len(members),8)])
+          def public_platform_headers(sysroot,output):
+            # Restrict the user SDK fallback to public platform/availability headers.
+            # MacTypes.h belongs to userspace; its Boolean conflicts with the kernel.
+            names=['TargetConditionals.h','os/availability.h','os/availability_private.h']
+            names+=sorted(p.name for p in sysroot.glob('Availability*.h') if p.is_file())
+            copied=[]
+            for name in names:
+              item=sysroot/name
+              if not item.is_file():continue
+              dst=output/name
+              dst.parent.mkdir(parents=True,exist_ok=True)
+              dst.write_bytes(item.read_bytes())
+              check(digest(item)==digest(dst),'SDK copy changed')
+              copied.append(name)
+            check('TargetConditionals.h' in copied and not (output/'MacTypes.h').exists(),'SDK platform subset')
+            return len(copied)
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -563,8 +580,10 @@ jobs:
             check(kh.is_dir(),'Missing Kernel.framework')
             report['sdk_headers']=sdk_headers(kh)
             resource=Path(run([*xc,'clang','-print-resource-dir']))/'include'
+            availability=root/'availability'
+            report['platform_headers']=public_platform_headers(sdk/'usr/include',availability)
             flags=[*xc,'clang','-target',TARGET,'-ffreestanding','-mkernel','-fno-common','-fno-builtin','-nostdinc',
-              '-isysroot',sdk,'-isystem',kh,'-isystem',resource,'-idirafter',sdk/'usr/include','-DKERNEL=1',
+              '-isysroot',sdk,'-isystem',kh,'-isystem',resource,'-idirafter',availability,'-DKERNEL=1',
               '-Os','-ferror-limit=5','-Werror=return-type','-Werror=uninitialized']
             def compile_file(key,src,opts):
               obj=root/(key+'.o')
