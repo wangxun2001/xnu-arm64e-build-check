@@ -1262,6 +1262,30 @@ jobs:
             manifest['updated']={x.stem:digest(x) for x in files if digest(x)!=manifest['original'][x.stem]}
             check(set(manifest['updated'])=={'IOHIDSystem','IOHIDevice'},'Changed desktop inputs')
             return files,manifest
+          def desktop_headers(arc,path,units):
+            import tarfile
+            check(digest(arc)==ASSETS['xnu.tgz'][1],'Desktop kernel revision')
+            check(set(units)=={'IOHIDSystem','IOHIDWorkLoop'},'Desktop consumers')
+            with tarfile.open(arc,'r:gz') as t:
+              def header(name):
+                item=t.getmember(XNU+'/'+name)
+                check(item.isfile() and 0<item.size<200000,'Header type')
+                return t.extractfile(item).read()
+              source=header('security/mac_framework.h')
+              locks=header('iokit/IOKit/IOLocksPrivate.h')
+            # The original source asks for this declaration under CONFIG_MACF.
+            # Preserve the result check and all seven calls. Never provide a body.
+            proto=re.findall(rb'(?m)^int[ \t]+mac_iokit_check_hid_control\(kauth_cred_t cred\) __result_use_check;$',source)
+            calls=units['IOHIDSystem'].read_text().count('mac_iokit_check_hid_control(kauth_cred_get())')
+            check(len(proto)==1 and calls==7 and b'IORecursiveLockAllocWithLockGroup(' in locks and
+                  'IORecursiveLockAllocWithLockGroup (' in units['IOHIDWorkLoop'].read_text(),'Expected signatures')
+            dst=path/'security/mac_framework.h'
+            dst.parent.mkdir(parents=True)
+            dst.write_bytes(b'#pragma once\n#if !defined(KERNEL_PRIVATE) || !CONFIG_MACF\n#error HID policy required\n#endif\n'+proto[0]+b'\n')
+            out=path/'IOKit/IOLocksPrivate.h'
+            out.parent.mkdir()
+            out.write_bytes(locks)
+            return dict(locks=digest(out),policy=digest(dst),origin=hashlib.sha256(source).hexdigest(),calls=calls)
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1678,12 +1702,15 @@ jobs:
                     comparable=sorted(lookup&body),unresolved=sorted(lookup-body))
             units,provenance=desktop_sources(old_source,target)
             desk=report['desktop']=dict(manifest=provenance,files={})
+            selected={f.stem:f for f in units if f.stem in ['IOHIDSystem','IOHIDWorkLoop']}
+            desk['headers']=desktop_headers(root/'xnu.tgz',root/'DesktopHeaders',selected)
             extras=[]
             for src in units:
               entry='Desktop'+src.stem
               folders=[target,target/'IOKit/hid',target/'IOKit/hidsystem',target/'system',target/'parser',oldSet,root/'earlier',root/'clocks']
               args=['-DKERNEL_PRIVATE=1',*[v for p in folders for v in ('-I',p)],'-idirafter',root/'more',*cxx,
                  '-I',root/'internal','-include',root/'clocks/libkern/OSBase.h','-include','IOKit/IOService.h']
+              if src.stem in selected:args+=['-I',root/'DesktopHeaders']
               if src.stem=='IOHIDSystem':args+=['-include',oldSet/'IOKit/graphics/IOGraphicsDevice.h']
               if src.stem.endswith('UserClient'):args+=['-include',root/'TaskPrototype.h']
               rec=desk['files'][src.stem]=dict(compiled=False,source=digest(src))
@@ -1694,6 +1721,10 @@ jobs:
               if not body:
                 report['errors'][entry]=['No external definitions']
                 continue
+              if src.stem in selected:
+                symbol={'IOHIDSystem':'_mac_iokit_check_hid_control','IOHIDWorkLoop':'_IORecursiveLockAllocWithLockGroup'}[src.stem]
+                check(symbol in set(run([*xc,'nm','-guj',obj]).splitlines()),'Expected desktop dependency '+symbol)
+                rec['dependency']=symbol
               rec.update(compiled=True,object=result[0],definitions=len(body),warnings=result[2])
               extras.append(obj)
             if extras:
