@@ -1273,6 +1273,15 @@ jobs:
                 return t.extractfile(item).read()
               source=header('security/mac_framework.h')
               locks=header('iokit/IOKit/IOLocksPrivate.h')
+              atomic=header('libkern/libkern/OSAtomic.h')
+            syms=[b'OSSpinLockTry',b'OSSpinLockUnlock']
+            code=units['IOHIDSystem'].read_bytes()
+            declarations=[]
+            for fn,t in zip(syms,[b'Boolean',b'void']):
+              line=rb'(?m)^extern '+t+b' '+fn+rb'\(volatile OSSpinLock \* lock\);$'
+              decl=re.findall(line,atomic)
+              check(len(decl)==1 and code.count(fn+b'(')==3,'Atomic signature or call count')
+              declarations.append(decl[0])
             # The original source asks for this declaration under CONFIG_MACF.
             # Preserve the result check and all seven calls. Never provide a body.
             proto=re.findall(rb'(?m)^int[ \t]+mac_iokit_check_hid_control\(kauth_cred_t cred\) __result_use_check;$',source)
@@ -1285,7 +1294,9 @@ jobs:
             out=path/'IOKit/IOLocksPrivate.h'
             out.parent.mkdir()
             out.write_bytes(locks)
-            return dict(locks=digest(out),policy=digest(dst),origin=hashlib.sha256(source).hexdigest(),calls=calls)
+            spin=path/'DesktopAtomic.h'
+            spin.write_bytes(b'#pragma once\n#include <libkern/OSAtomic.h>\nextern "C" {\n'+b'\n'.join(declarations)+b'\n}\n')
+            return dict(atomic=digest(spin),locks=digest(out),policy=digest(dst),origin=hashlib.sha256(source).hexdigest(),calls=calls)
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1711,7 +1722,7 @@ jobs:
               args=['-DKERNEL_PRIVATE=1',*[v for p in folders for v in ('-I',p)],'-idirafter',root/'more',*cxx,
                  '-I',root/'internal','-include',root/'clocks/libkern/OSBase.h','-include','IOKit/IOService.h']
               if src.stem in selected:args+=['-I',root/'DesktopHeaders']
-              if src.stem=='IOHIDSystem':args+=['-include',oldSet/'IOKit/graphics/IOGraphicsDevice.h']
+              if src.stem=='IOHIDSystem':args+=['-include',oldSet/'IOKit/graphics/IOGraphicsDevice.h','-include',root/'DesktopHeaders/DesktopAtomic.h']
               if src.stem.endswith('UserClient'):args+=['-include',root/'TaskPrototype.h']
               rec=desk['files'][src.stem]=dict(compiled=False,source=digest(src))
               result=compile_file(entry,src,args)
@@ -1725,6 +1736,8 @@ jobs:
                 symbol={'IOHIDSystem':'_mac_iokit_check_hid_control','IOHIDWorkLoop':'_IORecursiveLockAllocWithLockGroup'}[src.stem]
                 check(symbol in set(run([*xc,'nm','-guj',obj]).splitlines()),'Expected desktop dependency '+symbol)
                 rec['dependency']=symbol
+                if src.stem=='IOHIDSystem':
+                  check({'_OSSpinLockTry','_OSSpinLockUnlock'}<=set(run([*xc,'nm','-guj',obj]).splitlines()),'Missing spin locks')
               rec.update(compiled=True,object=result[0],definitions=len(body),warnings=result[2])
               extras.append(obj)
             if extras:
@@ -1871,6 +1884,32 @@ jobs:
             check(not row['new_names'] and not set(row['added'])&defined and not set(row['resolved'])&mandatory,
                   'Historical import mismatch')
             return row
+          def task_aliases(rows,imports,defined):
+            allowed={'_task_deallocate','_task_reference'}
+            picks={}
+            for row in rows:
+              parts=row.strip().split()
+              if not parts:continue
+              check(len(parts)==2,'Mach export row')
+              body,name=parts
+              if name not in allowed:continue
+              check(name not in picks and body==name+'_external','Mach export definition')
+              picks[name]=body
+            check(picks.keys()==allowed,'Missing public task declarations')
+            return {n:b for n,b in picks.items() if n in imports and n not in defined and b in defined}
+          def task_rows(root,env):
+            cfg=root/XNU/'config'
+            script=cfg/'generate_linker_aliases.sh'
+            table=cfg/'Mach.exports'
+            data=root/'Mach.exp'
+            check(digest(script)=='80aa161f6bedd85cc5713eb9f6b7eed8d57e8a597a8ca64d75fb42159253ed92' and
+                digest(table)=='25848d1a4f1380ca69177f36035b0c7aa7d346e9a3c3f64aba53507fd4c8a981','Public Mach exports')
+            for i in range(2):
+              data.unlink(missing_ok=True)
+              execute(['/bin/sh',script,data,table],cfg,env)
+              if i:check(first==digest(data),'Mach export change')
+              else:first=digest(data)
+            return data.read_text().splitlines(),dict(generator=digest(script),table=digest(table),output=first)
           def released_groups(root,drivers,env,report):
             xc=['xcrun','--sdk','macosx']
             core=root/'combined.o'
@@ -1908,13 +1947,25 @@ jobs:
                  input=len(need_a),display=len(need_b),common=len(need_a&need_b))
             check(both<=need_a|need_b and len(need_a)==a['imports'] and len(need_b)==sdk['graphics']['DisplayHistory']['imports'],
                   'Driver imports changed')
-            for key,obj,req,count in [('Display',display,need_b,10),('Input',inputs,need_a,55),('Pair',aggregate,both,65)]:
+            tasks,result['mach']=task_rows(root,env)
+            more=[]
+            for key,f,name,count in [('Desktop','DesktopFamily','partial',72),('Screen','DesktopScreen','graphics',82)]:
+              meta=sdk['desktop'][name]
+              obj=drivers/(f+'.o')
+              deps=names(obj,'-guj')
+              check(meta['inputs']==count and meta['repeat'] and mac_header(obj)==meta['object'] and
+                    meta['imports']==len(deps),'Desktop manifest')
+              more.append((key,obj,deps,count))
+            for key,obj,req,count in [('Display',display,need_b,10),('Input',inputs,need_a,55),('Pair',aggregate,both,65),*more]:
               dst=root/('Earlier'+key+'.o')
               manifest=link(dst,[obj,core])
               before=names(dst,'-guj')
               row=result['groups'][key]=dict(initial=manifest,inputs=1087+count,repeat=True)
               row.update(historical_imports(raw,req,before,defined,mandatory))
               aliases=public_aliases(rows,before-raw,defined,True)
+              if key in ('Desktop','Screen'):
+                row['tasks']=task_aliases(tasks,before-raw,defined)
+                aliases.update(row['tasks'])
               check(not aliases.keys()&mandatory,'Historical selection')
               selected=root/('Earlier'+key+'.exp')
               selected.write_text(''.join(aliases[s]+' '+s+'\n' for s in sorted(aliases)))
