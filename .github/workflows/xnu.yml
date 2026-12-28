@@ -1202,6 +1202,66 @@ jobs:
                 data=data.replace(old,new)
               f.write_bytes(data)
             return sorted(target),manifest
+          def desktop_sources(archive,base):
+            import tarfile
+            check(digest(archive)==INPUT_PIN,'Earlier desktop source')
+            units=('IOHIDevice IOHIKeyboard IOHIPointing IOHIKeyboardMapper IOFixed64 IOFixedPoint64 '
+                   'IOHIDSystem IOHIDWorkLoop IOHIDSystemCursorHelper IOHIDUserClient IOHIDPrivate IOHIDIO '
+                   'IOHIDDeviceShim IOHIDKeyboardDevice IOHIDPointingDevice IOHIDKeyboardEventDevice IOHIDPointingEventDevice').split()
+            folder=base/'desktop'
+            folder.mkdir()
+            manifest=dict(revision=INPUT_REV,original={})
+            with tarfile.open(archive,'r:gz') as table:
+              for tag in units:
+                entry=table.getmember('IOHIDFamily-'+INPUT_REV+'/IOHIDSystem/'+tag+'.cpp')
+                check(entry.isfile() and 0<entry.size<650000,'Selected desktop file')
+                out=folder/(tag+'.cpp')
+                out.write_bytes(table.extractfile(entry).read())
+                manifest['original'][tag]=digest(out)
+            system=folder/'IOHIDSystem.cpp'
+            check(manifest['original']['IOHIDSystem']=='cd557b7f05149ce12da6418300e7f0d80c59b37d8fcc6fca4882afaff616d2ec',
+                  'Expected legacy event system')
+            def revise(path,edits):
+              s=path.read_text()
+              for old,new in edits:
+                check(s.count(old)==1,'Single source anchor '+path.stem)
+                s=s.replace(old,new)
+              path.write_text(s)
+            old='SInt32 IOHIDevice::GenerateKey(OSObject *object)\n{\n    if ( !object )\n        return NULL;'
+            revise(folder/'IOHIDevice.cpp',[(old,old.replace('NULL','0'))])
+            # Validate scalar encodings before unpacking their low words. Copy the
+            # 16-bit fields as data, avoiding unaligned loads and signed narrowing.
+            scalar=['IOGBounds tempBounds = {};','static_assert(sizeof(tempBounds.minx)==2,"geometry");']
+            for slot in ['minx','maxx','miny','maxy']:
+              scalar.append('''{
+                    const uintptr_t v = reinterpret_cast<uintptr_t>(@);
+                    if ((v >> 16) && (v >> 15) != (~uintptr_t(0) >> 15)) return kIOReturnBadArgument;
+                    const UInt16 bits = static_cast<UInt16>(v);
+                    __builtin_memcpy(&tempBounds.@, &bits, sizeof(bits));
+                  }'''.replace('@',slot))
+            fields=['if (!param) return kIOReturnBadArgument;', 'IOGPoint point = {};','IOGBounds bounds = {};',
+                    'const auto *words = static_cast<const unsigned char *>(param);',
+                    'static_assert(sizeof(point.x)==2 && sizeof(bounds.minx)==2,"coordinate width");']
+            for i,field in enumerate(['point.x','point.y','bounds.minx','bounds.miny','bounds.maxx','bounds.maxy']):
+              fields.append('__builtin_memcpy(&'+field+', words + '+str(2*i)+', 2);')
+            original=system.read_text()
+            vector=re.findall(r'u_int16_t \* data = \(u_int16_t \*\)param;\s+IOGPoint  point  = \{\.x = data\[0\], \.y = data\[1\]\};\s+'
+                    r'IOGBounds bounds = \{\.minx = data\[2\], \.miny = data\[3\], \.maxx = data\[4\], \.maxy = data\[5\]\};',original)
+            check(len(vector)==1,'Original point and bounds')
+            revise(system,[
+              ('IOGBounds tempBounds = { (uintptr_t) minx, (uintptr_t) maxx, (uintptr_t) miny, (uintptr_t) maxy };','\n        '.join(scalar)),
+              (vector[0],'\n    '.join(fields)),
+              ('UInt32  tempClickSpace[] = {clickSpaceThresh.x, clickSpaceThresh.y};',
+               'UInt32 tempClickSpace[] = {UInt32(clickSpaceThresh.x),UInt32(clickSpaceThresh.y)};'),
+              ('absolutetime_to_nanoseconds(ts, &nxEvent.payload.time);',
+                'UInt64 nsValue = 0;\n    absolutetime_to_nanoseconds(ts, &nsValue);\n    nxEvent.payload.time = nsValue;'),
+              ('IOFixedPoint64 location = location.fromIntFloor(event->location.x, event->location.y);',
+               'IOFixedPoint64 location;\n        location.fromIntFloor(event->location.x, event->location.y);'),
+              ('if (num = OSDynamicCast( OSNumber, tickleType)) {','if ((num = OSDynamicCast( OSNumber, tickleType))) {')])
+            files=[folder/(q+'.cpp') for q in units]
+            manifest['updated']={x.stem:digest(x) for x in files if digest(x)!=manifest['original'][x.stem]}
+            check(set(manifest['updated'])=={'IOHIDSystem','IOHIDevice'},'Changed desktop inputs')
+            return files,manifest
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1616,6 +1676,47 @@ jobs:
               check(len(lookup)==3,'Three outstanding HID names')
               legacy['partial']=dict(repeat=True,inputs=len(compiled),object=result,imports=len(outstanding),definitions=len(body),
                     comparable=sorted(lookup&body),unresolved=sorted(lookup-body))
+            units,provenance=desktop_sources(old_source,target)
+            desk=report['desktop']=dict(manifest=provenance,files={})
+            extras=[]
+            for src in units:
+              entry='Desktop'+src.stem
+              folders=[target,target/'IOKit/hid',target/'IOKit/hidsystem',target/'system',target/'parser',oldSet,root/'earlier',root/'clocks']
+              args=['-DKERNEL_PRIVATE=1',*[v for p in folders for v in ('-I',p)],'-idirafter',root/'more',*cxx,
+                 '-I',root/'internal','-include',root/'clocks/libkern/OSBase.h','-include','IOKit/IOService.h']
+              if src.stem=='IOHIDSystem':args+=['-include',oldSet/'IOKit/graphics/IOGraphicsDevice.h']
+              if src.stem.endswith('UserClient'):args+=['-include',root/'TaskPrototype.h']
+              rec=desk['files'][src.stem]=dict(compiled=False,source=digest(src))
+              result=compile_file(entry,src,args)
+              if not result:continue
+              obj=root/(entry+'.o')
+              body=set(run([*xc,'nm','-gUj',obj]).splitlines())
+              if not body:
+                report['errors'][entry]=['No external definitions']
+                continue
+              rec.update(compiled=True,object=result[0],definitions=len(body),warnings=result[2])
+              extras.append(obj)
+            if extras:
+              def imports(f):return set(run([*xc,'nm','-guj',f]).splitlines())
+              def supplies(f):return set(run([*xc,'nm','-gUj',f]).splitlines())
+              def attach(tag,base,parts,total):
+                combined=root/(tag+'.o')
+                prior=imports(base)
+                supplied=set().union(*(supplies(f) for f in parts))
+                for trial in range(2):
+                  combined.unlink(missing_ok=True)
+                  run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',base,*parts,'-o',combined])
+                  result=mac_header(combined)
+                  if trial:check(first==result,'Repeated desktop link')
+                  else:first=result
+                current=imports(combined)
+                hit=prior-current
+                check(hit<=supplied and hit<=supplies(combined),'Source of desktop definitions')
+                return dict(object=result,inputs=total,repeat=True,imports=len(current),definitions=len(supplies(combined)),
+                            resolved=sorted(hit),added=sorted(current-prior),before=len(prior))
+              desk['partial']=attach('DesktopFamily',root/'HistoricalInput.o',extras,len(extras)+len(compiled))
+              desk['graphics']=attach('DesktopScreen',root/'DesktopFamily.o',[root/'DisplayHistory.o'],
+                                      desk['partial']['inputs']+graphics['DisplayHistory']['partial']['inputs'])
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
