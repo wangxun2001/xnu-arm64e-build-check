@@ -1297,6 +1297,132 @@ jobs:
             spin=path/'DesktopAtomic.h'
             spin.write_bytes(b'#pragma once\n#include <libkern/OSAtomic.h>\nextern "C" {\n'+b'\n'.join(declarations)+b'\n}\n')
             return dict(atomic=digest(spin),locks=digest(out),policy=digest(dst),origin=hashlib.sha256(source).hexdigest(),calls=calls)
+          PUBLIC_EXPAND=r'''#define lzvn_decode public_display_stream
+          #include "lzvn_decode_base.c"
+          #undef lzvn_decode
+
+          // Only the four built-in previews use this entry point. Require a full
+          // LZVN stream and the exact pixel count for a single indexed image.
+          size_t public_display_expand(void *restrict dst, size_t pixels, const void *restrict src, size_t bytes)
+          {
+              if (dst == NULL || src == NULL || !pixels || pixels > 1048576 || bytes < 8 || bytes > 1048576)
+                  return 0;
+              lzvn_decoder_state s = {
+                  .src = src, .src_end = (const unsigned char *)src + bytes,
+                  .dst = dst, .dst_begin = dst, .dst_end = (unsigned char *)dst + pixels,
+                  .dst_current = dst
+              };
+              public_display_stream(&s);
+              if (!s.end_of_stream || s.src != s.src_end || s.dst != s.dst_end || s.L || s.M)
+                  return 0;
+              return (size_t)(s.dst - s.dst_begin);
+          }
+          '''
+          PUBLIC_TEST=r'''#include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include "AppleLogo.h"
+          #include "AppleLogo2X.h"
+          size_t public_display_expand(void *, size_t, const void *, size_t);
+          static uint8_t output[65538],copy[65538];
+          static void image(const uint8_t *src, size_t n, size_t pixels, size_t palette) {
+              if (n + 1 > sizeof(copy) || pixels + 1 > sizeof(output) || n < 8 || pixels < 2) exit(1);
+              memset(output, 0, sizeof(output));
+              if (public_display_expand(output, pixels, src, n) != pixels) exit(2);
+              unsigned long long total = 0;
+              for (size_t i=0; i<pixels; ++i) {
+                  if (output[i] >= palette) exit(3);
+                  total += (i+1) * (unsigned long long)output[i];
+              }
+              if (!total) exit(4);
+              memcpy(copy,src,n);
+              if (public_display_expand(output,pixels,src,n-1) ||
+                  public_display_expand(output,pixels,copy,n+1) ||
+                  public_display_expand(output,pixels-1,src,n) ||
+                  public_display_expand(output,pixels+1,src,n) ||
+                  public_display_expand(NULL,pixels,src,n) ||
+                  public_display_expand(output,pixels,NULL,n)) exit(5);
+              printf("%zu %zu %llu\n",n,pixels,total);
+          }
+          #define VERIFY(id,width,height) image(id##Packed,sizeof(id##Packed),(width)*(height),sizeof(id##Clut)/3)
+          int main(void) {
+              VERIFY(gAppleLogo,kAppleLogoWidth,kAppleLogoHeight);
+              VERIFY(gAppleLogoBlack,kAppleLogoWidth,kAppleLogoHeight);
+              VERIFY(gAppleLogo2X,kAppleLogo2XWidth,kAppleLogo2XHeight);
+              VERIFY(gAppleLogoBlack2X,kAppleLogo2XWidth,kAppleLogo2XHeight);
+              return 0;
+          }
+          '''
+          STREAM_REV='e634ca58b4821d9f3d560cdc6df5dec02ffc93fd'
+          STREAM_PIN='ca98aa6644d44500e3315858daa747ce15bd06d49e3edb12a5458e5525e8ebdb'
+          def public_display_port(earlier,archive,compressed,work):
+            import tarfile
+            check(digest(archive)==ASSETS['xnu.tgz'][1] and digest(compressed)==STREAM_PIN,'Display source digests')
+            old=earlier/'IOFramebuffer.cpp'
+            check(hashlib.sha256(old.read_text().encode()).hexdigest()=='de4bbdf1e5b0394f7925d78c50fa36653de8f78b49f8bc6ea563a775fc4f95d5','ARM display baseline')
+            check(not work.exists(),'Fresh adapter tree')
+            work.mkdir()
+            with tarfile.open(archive) as t:
+              def one(path,expr):
+                obj=t.getmember(XNU+'/osfmk/'+path)
+                check(obj.isfile() and obj.size<350000,'Display declaration header')
+                matches=re.findall(expr,t.extractfile(obj).read().decode(),re.M)
+                check(len(matches)==1,'Display declaration '+path)
+                return matches[0]
+              tag=one('mach/vm_types.h',r'^typedef uint16_t\s+vm_tag_t;$')
+              group=one('mach/vm_statistics.h',r'^#define VM_KERN_MEMORY_IOKIT\s+3$')
+              prototype=one('vm/vm_kern_xnu.h',r'^extern kern_return_t[ \t]+vm_map_wire_kernel\([^;{}]+\);$')
+            names=['map','start_u','end_u','prot_u','tag','user_wire']
+            types=['vm_map_t','vm_map_offset_ut','vm_map_offset_ut','vm_prot_ut','vm_tag_t','boolean_t']
+            args=[s.split() for s in prototype.split('(',1)[1][:-2].split(',')]
+            check(args==[list(p) for p in zip(types,names)],'Tagged VM wiring')
+            h=work/'Pageable.h'
+            h.write_text('\n'.join(['#pragma once',tag,'#ifndef VM_KERN_MEMORY_IOKIT',group,'#endif',
+               'static_assert(VM_KERN_MEMORY_IOKIT == 3, "IOKit VM accounting");','extern "C" {',prototype,'}','']))
+            text=old.read_text()
+            def change(a,b,n=1):
+              nonlocal text
+              check(text.count(a)==n,'Display call site '+a)
+              text=text.replace(a,b)
+            change('vm_map_wire( IOPageableMapForAddress(', 'vm_map_wire_kernel( IOPageableMapForAddress(')
+            change('VM_PROT_READ | VM_PROT_WRITE, FALSE );','VM_PROT_READ | VM_PROT_WRITE, VM_KERN_MEMORY_IOKIT, FALSE );')
+            # These five sites test membership only. Keep dynamic dispatch and
+            # handle a null service without requiring a linked PCI metaclass.
+            for obj,count in [('service',1),('pci',4)]:
+              change('OSDynamicCast(IOPCIDevice, '+obj+')',
+                     '('+obj+' ? '+obj+'->metaCast("IOPCIDevice") : nullptr)',count)
+            change('lzvn_decode(', 'public_display_expand(',2)
+            check(text.count('->metaCast("IOPCIDevice")')==5 and
+                  'if (unpackedSize != (lw * lh)) logo = 0;' in text and
+                  text.count('inGate()) panic(')>=3,'Framebuffer behavior checks')
+            path=work/'PublicFramebuffer.cpp'
+            path.write_bytes(text.encode())
+            members=['lzvn_decode_base.c','lzvn_decode_base.h','lzfse_fse.h','lzfse_internal.h','lzfse_tunables.h']
+            with tarfile.open(compressed) as t:
+              for filename in members:
+                item=t.getmember('lzfse-'+STREAM_REV+'/src/'+filename)
+                check(item.isfile() and 0<item.size<280000,'LZVN source')
+                data=t.extractfile(item).read()
+                if filename=='lzvn_decode_base.c':
+                  # Compute the bounded match pointer before indexing so that the
+                  # first bytes of an overlapping match do not wrap a size_t index.
+                  token=b'dst_ptr[i - D]'
+                  check(data.count(token)==3 and b'D > dst_ptr - state->dst_begin || D == 0' in data,
+                        'LZVN overlap sites')
+                  data=data.replace(token,b'(dst_ptr - D)[i]')
+                if filename=='lzfse_fse.h':
+                  check(data.count(b'#include <stdlib.h>')==1 and data.count(b'#include <assert.h>')==1,
+                        'LZVN imports')
+                  data=data.replace(b'#include <stdlib.h>',b'#ifndef KERNEL\n#include <stdlib.h>\n#endif')
+                  data=data.replace(b'#include <assert.h>',b'#if defined(KERNEL)\n#include <kern/assert.h>\n#else\n#include <assert.h>\n#endif')
+                (work/filename).write_bytes(data)
+            unit=work/'PublicExpand.c'
+            unit.write_bytes(PUBLIC_EXPAND.encode())
+            test=work/'VerifyPacked.c'
+            test.write_bytes(PUBLIC_TEST.encode())
+            return dict(sources={f.name:digest(f) for f in sorted(work.iterdir())},decoder=digest(compressed),
+                  vm_type=tag,vm_tag=group,arguments=args,checks=5,base=digest(old))
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1637,6 +1763,7 @@ jobs:
                   opts+=['-DKERNEL_PRIVATE=1','-DGTRACE_IMPL=1']
                 if old and '-DKERNEL_PRIVATE=1' not in opts:opts+=['-DKERNEL_PRIVATE=1']
                 if src.stem=='IOFramebuffer':opts+=['-include',keys/'GraphicsMethods.h']
+                if old and src.stem=='IOFramebuffer':frame_args=list(opts)
                 output=compile_file(key,src,opts)
                 if not output:continue
                 obj=root/(key+'.o')
@@ -1669,6 +1796,56 @@ jobs:
                   bundle['provided']=sorted(visible&body)
                   bundle['absent']=sorted(visible-body)
                   check(not (body&refs),'Inconsistent historical exports')
+            blob=root/'Stream.tgz'
+            run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
+                 '--max-time','120','-o',blob,'https://codeload.github.com/lzfse/lzfse/tar.gz/'+STREAM_REV],400)
+            compat=root/'PublicDisplay'
+            port=graphics['portable']=dict(manifest=public_display_port(oldSet,root/'xnu.tgz',blob,compat),files={})
+            # This test runs on the host. The kernel targets below use separate flags
+            # and never include the test, the sanitizer runtime, or user headers.
+            verify=root/'VerifyPacked'
+            expected=['1381 8652 600760773','902 8652 142383803','3416 34608 13006012216','1982 34608 2557410110']
+            run([*xc,'clang','-std=gnu11','-O1','-g','-UNDEBUG','-fsanitize=address,undefined,bounds',
+                 '-fno-sanitize-recover=all','-I',oldSet,compat/'PublicExpand.c',compat/'VerifyPacked.c','-o',verify])
+            for _ in range(2):
+              check(run([verify]).splitlines()==expected,'Display preview results')
+            port['host']=dict(repeat=True,results=expected,negative=24,device_tested=False)
+            retained=[root/('DisplayHistory'+k+'.o') for k,v in graphics['DisplayHistory']['files'].items()
+                      if v['compiled'] and k!='IOFramebuffer']
+            extra=[]
+            for title,path,opts in [('PortableGraphics',compat/'PublicFramebuffer.cpp',frame_args+['-include',compat/'Pageable.h']),
+                                    ('PortableStream',compat/'PublicExpand.c',['-std=gnu11','-DKERNEL_PRIVATE=1'])]:
+              data=port['files'][title]=dict(source=digest(path),compiled=False)
+              val=compile_file(title,path,opts)
+              if not val:continue
+              obj=root/(title+'.o')
+              defs=set(run([*xc,'nm','-gUj',obj]).splitlines())
+              reqs=set(run([*xc,'nm','-guj',obj]).splitlines())
+              check('_public_display_expand' in (defs if title=='PortableStream' else reqs),'Preview call')
+              if title=='PortableGraphics':
+                check('_vm_map_wire_kernel' in reqs and any('metaCast' in s for s in reqs) and
+                      not reqs&{'_vm_map_wire','_lzvn_decode','__ZN11IOPCIDevice9metaClassE'},'New display imports')
+              data.update(compiled=True,object=val[0],warnings=val[2],definitions=len(defs))
+              extra.append(obj)
+            if len(extra)==2 and len(retained)==9:
+              previous=root/'DisplayHistory.o'
+              dest=root/'PortableGroup.o'
+              for i in range(2):
+                dest.unlink(missing_ok=True)
+                run([*xc,'ld','-r','-arch','arm64e','-platform_version','macos','27.3','27.3',*retained,*extra,'-o',dest])
+                result=mac_header(dest)
+                if i:check(result==prior,'Repeated portable display')
+                else:prior=result
+              def get(f,kind):return set(run([*xc,'nm',kind,f]).splitlines())
+              before=get(previous,'-guj')
+              after=get(dest,'-guj')
+              defs=get(dest,'-gUj')
+              lost=get(previous,'-gUj')-defs
+              check({'_vm_map_wire','_lzvn_decode','__ZN11IOPCIDevice9metaClassE'}<=before-after and
+                    '_vm_map_wire_kernel' in after and '_public_display_expand' in defs and
+                    not any('IOFramebuffer' in s for s in lost),'Display integrity')
+              port['partial']=dict(inputs=11,repeat=True,object=result,imports=len(after),added=sorted(after-before),
+                              removed=sorted(before-after),lost=sorted(lost),definitions=len(defs))
             target=root/'HistoricalInput'
             old_source=root/'EarlierInput.tgz'
             run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
@@ -1761,6 +1938,9 @@ jobs:
               desk['partial']=attach('DesktopFamily',root/'HistoricalInput.o',extras,len(extras)+len(compiled))
               desk['graphics']=attach('DesktopScreen',root/'DesktopFamily.o',[root/'DisplayHistory.o'],
                                       desk['partial']['inputs']+graphics['DisplayHistory']['partial']['inputs'])
+              if 'partial' in port:
+                desk['portable']=attach('PortableUI',root/'DesktopFamily.o',[root/'PortableGroup.o'],
+                                        desk['partial']['inputs']+port['partial']['inputs'])
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
@@ -1956,6 +2136,15 @@ jobs:
               check(meta['inputs']==count and meta['repeat'] and mac_header(obj)==meta['object'] and
                     meta['imports']==len(deps),'Desktop manifest')
               more.append((key,obj,deps,count))
+            gfx=sdk['graphics']['portable']
+            if 'partial' in gfx:
+              for key,f,meta,count in [('Portable','PortableGroup',gfx['partial'],11),
+                              ('PortableUI','PortableUI',sdk['desktop']['portable'],83)]:
+                obj=drivers/(f+'.o')
+                deps=names(obj,'-guj')
+                check(meta['inputs']==count and meta['repeat'] and mac_header(obj)==meta['object'] and
+                      meta['imports']==len(deps),'Portable manifest')
+                more.append((key,obj,deps,count))
             for key,obj,req,count in [('Display',display,need_b,10),('Input',inputs,need_a,55),('Pair',aggregate,both,65),*more]:
               dst=root/('Earlier'+key+'.o')
               manifest=link(dst,[obj,core])
@@ -1963,7 +2152,7 @@ jobs:
               row=result['groups'][key]=dict(initial=manifest,inputs=1087+count,repeat=True)
               row.update(historical_imports(raw,req,before,defined,mandatory))
               aliases=public_aliases(rows,before-raw,defined,True)
-              if key in ('Desktop','Screen'):
+              if key in ('Desktop','Screen','Portable','PortableUI'):
                 row['tasks']=task_aliases(tasks,before-raw,defined)
                 aliases.update(row['tasks'])
               check(not aliases.keys()&mandatory,'Historical selection')
