@@ -2051,6 +2051,7 @@ jobs:
                   data['provider']={k:fact[k] for k in ('size','alignment','marker','slots','reserved','declared')}
                   data['same']={k:fact[k]==use[k] for k in data['provider']}
                   data['methods']=method_comparison(declarations[name],val[1],name)
+                  data['delta']=declaration_delta(declarations[name],val[1],name)
                 except RuntimeError as err:
                   data['diagnostic']=str(err)[:100]
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
@@ -2310,6 +2311,37 @@ jobs:
             else:lst.write_text(content)
             stable=lambda items:hashlib.sha256(('\n'.join(items)+'\n').encode()).hexdigest()
             return dict(inputs=len(paths),separate=True,order=stable(paths),members=stable(hashes),roles=paths[-2:])
+          def declaration_delta(sdk_text,provider_text,name):
+            # Only public method labels, slot positions, and equality flags are recorded.
+            # A matching method number alone does not imply compatible return or argument types.
+            def layout(t):
+              m=re.search("(?m)^Vtable for 'FrameworkCheck' "+r"\((\d+) entries\)\.\n(.*?)(?:\n\n|\Z)",t,re.S)
+              check(m,'Need both public class probes')
+              slots={int(i):tag for i,tag in re.findall(r'^\s*(\d+) \| (.+)$',m[2],re.M)}
+              check(sorted(slots)==list(range(int(m[1]))),'Truncated class probe')
+              base=re.search(r'^\s*0 \| class '+name+r'\n(.*?)\[sizeof=(\d+), dsize=(\d+), align=(\d+),',t,re.S|re.M)
+              check(base,'Need base object')
+              own=re.findall(r'^\s*(\d+(?::\d+-\d+)?) \|   (\S[^\n]*)$',base[1],re.M)
+              return slots,own
+            def label(signature):
+              if signature is None:return '-'
+              token=re.search(r'([A-Za-z_][A-Za-z_0-9]*::[~A-Za-z_][A-Za-z_0-9]*)\(',signature)
+              return token[1][:90] if token else 'metadata'
+            first,fa=layout(sdk_text)
+            second,fb=layout(provider_text)
+            changed=[]
+            for i in sorted(set(first)|set(second)):
+              left,right=first.get(i),second.get(i)
+              if left==right:continue
+              a,b=label(left),label(right)
+              kind=('added' if not right else 'removed' if not left else
+                    'newly_named' if '_RESERVED' in b and '_RESERVED' not in a else
+                    'newly_reserved' if '_RESERVED' in a and '_RESERVED' not in b else
+                    'declaration' if a==b else 'different_target')
+              changed.append(dict(slot=i,sdk=a,provider=b,kind=kind))
+            return dict(total=len(first),matching=sum(first[i]==second.get(i) for i in first),changed=changed,
+                        field_count=[len(fa),len(fb)],field_offsets_equal=[r[0] for r in fa]==[r[0] for r in fb] if fa and fb else None,
+                        field_records_equal=fa==fb if fa and fb else None)
           def method_comparison(a,b,name):
             def slots(text):
               match=re.search("(?m)^Vtable for 'FrameworkCheck' "+r"\((\d+) entries\)\.\n(.*?)(?:\n\n|\Z)",text,re.S)
@@ -2327,6 +2359,9 @@ jobs:
               results[m]=dict(sdk=x,provider=y,equal=bool(x) and x==y and all(left[k]==right[k] for k in x))
             return results
           STRICT_UNKNOWN='_public_missing_link_control_42'
+          FORCED_PUBLIC={'CxxNegative':'__ZN10BuildProbe7missingEv','PciReference':'__ZN11IOPCIDevice9metaClassE'}
+          DISPLAYED={'BuildProbe::missing()':FORCED_PUBLIC['CxxNegative'],'IOPCIDevice::metaClass':FORCED_PUBLIC['PciReference']}
+          STRICT_INPUT.update({k:'' for k in FORCED_PUBLIC})
           def strict_rule(original,folder):
             check(hashlib.sha256(original).hexdigest()==STRICT_RULE,'Unrecognized kernel link recipe')
             check(re.fullmatch(r'/[A-Za-z0-9_./-]+',folder) and '..' not in folder.split('/'),'Reference folder')
@@ -2343,6 +2378,7 @@ jobs:
               out=folder+'/Link'+name
               extra=' "'+folder+'/DriverObjects/'+source+'.o"' if source else ''
               if name=='Negative':extra=' -Wl,-u,'+STRICT_UNKNOWN
+              if name in FORCED_PUBLIC:extra=' -Wl,-u,'+FORCED_PUBLIC[name]
               if name in RAW_SOURCE:extra=' -filelist "'+folder+'/DriverObjects/'+name+'.list"'
               line=before+extra+' -o "'+out+'.probe" '+after
               steps.append('\t@if '+line+' > "'+out+'.log" 2>&1; then status=0; else status=$$?; fi; '+
@@ -2364,8 +2400,15 @@ jobs:
             other=[]
             for text in lines:
               symbol=missing_symbol(text)
-              if symbol:need.add(symbol)
-              elif re.search(r'^(?:ld: (?!symbol\(s\) not found|warning:)|clang(?:\+\+)?: error: (?!linker command failed)|duplicate symbol|Undefined symbol:)',text.strip()):
+              if symbol:
+                need.add(symbol)
+                continue
+              if 'referenced from:' in text:
+                label=text.split('referenced from:',1)[0].strip().rstrip(',').strip().strip('"')
+                if label in DISPLAYED:need.add(DISPLAYED[label])
+                else:other.append('unclassified reference '+hashlib.sha256(text.encode()).hexdigest())
+                continue
+              if re.search(r'^(?:ld: (?!symbol\(s\) not found|warning:)|clang(?:\+\+)?: error: (?!linker command failed)|duplicate symbol|Undefined symbol:)',text.strip()):
                 other.append(text[:240])
             return sorted(need),sorted(set(other))[:10]
           def compare_strict(root,drivers,report,env):
@@ -2399,7 +2442,10 @@ jobs:
               output=root/(stem+'.probe')
               row=audit['groups'][name]=dict(exit=status,missing=needs,extra=sorted(set(needs)-baseline),
                  removed=sorted(baseline-set(needs)),other=errors,executable=output.is_file(),
-                 negative=name=='Negative',driver_count=0)
+                 negative=name in ('Negative','CxxNegative'),driver_count=0,
+                 reference_lines=sum('referenced from:' in l for l in blob),
+                 demangled=sum(bool(any(key in l for key in DISPLAYED)) and 'referenced from:' in l for l in blob),
+                 raw_names=sum(bool(missing_symbol(l)) for l in blob))
               if source:
                 obj=drivers/(source+'.o')
                 key={'Desktop':'partial','Screen':'graphics','PortableUI':'portable','ExternalUI':'external','MinimalUI':'minimal'}[name]
@@ -2420,6 +2466,10 @@ jobs:
             audit['negative_stream']=groups['UnpackedNoStream']['extra']==['_public_display_expand']
             audit['separate_matches']=all(groups[name]['missing']==groups[base]['missing'] and
                 not groups[name]['other'] for name,base in [('UnpackedUI','MinimalUI'),('UnpackedExternal','ExternalUI')])
+            audit['forced']={name:dict(requested=sym,detected=sym in groups[name]['extra']) for name,sym in FORCED_PUBLIC.items()}
+            audit['all_counted']=all(g['reference_lines']==g['raw_names']+g['demangled'] and
+               g['reference_lines']>=len(g['missing']) and not g['other'] for g in groups.values())
+            audit['pci_aliases']=sum('__ZN11IOPCIDevice9metaClassE' in row for row in lines)
             audit['pci_visibility']={}
             for label in ('DesktopScreen','MinimalUI','ExternalUI'):
               nm=execute(['xcrun','--sdk','macosx','nm','-m',drivers/(label+'.o')],root,env,240)
