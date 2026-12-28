@@ -408,6 +408,7 @@ jobs:
               report['logging_error'] = str(exc)[:200]
             command = make_args(root, sdk)
             focus(src, command)
+            install_strict_rule(src,root)
             report['scope']='Public Mac reference, HW PAuth, external PMAP services, no installation'
             report['focus_objects'] = {}
             report['sdk_flags'] = [v for v in command if v.startswith('INCFLAGS_')]
@@ -1423,6 +1424,44 @@ jobs:
             test.write_bytes(PUBLIC_TEST.encode())
             return dict(sources={f.name:digest(f) for f in sorted(work.iterdir())},decoder=digest(compressed),
                   vm_type=tag,vm_tag=group,arguments=args,checks=5,base=digest(old))
+          def wiring_comparison(archive,folder):
+            import tarfile
+            check(digest(archive)==ASSETS['xnu.tgz'][1],'Reference VM source')
+            with tarfile.open(archive) as t:
+              def read(rel,h):
+                data=t.extractfile(XNU+'/'+rel).read()
+                check(hashlib.sha256(data).hexdigest()==h,'VM file '+rel)
+                return data.decode()
+              rules=read('config/Unsupported.exports','ebfacb06eba4788f2f845387319d2fb9940e63339394f0f4be563211003d68b4')
+              public=read('osfmk/vm/vm_map.h','afa99bb36339583e4a97c2e38a631c56406010d12bad26abea095b5a399ed142')
+              vm=read('osfmk/vm/vm_map.c','10bcbdaec50dbedc6b8f6d8348c640d773cd506609998825202dfe7f823fa784')
+            line='_vm_map_wire:_vm_map_wire_external'
+            check(rules.splitlines().count(line)==1 and
+                 vm.count('return vm_map_wire_kernel(map, start_u, end_u, prot_u, tag, user_wire);')==1 and
+                 'vm_tag_t tag = vm_tag_bt();' in vm.split('\nvm_map_wire_external(',1)[1].split('\n}',1)[0],
+                 'Original five argument entry')
+            proto=re.findall(r'^extern kern_return_t\s+vm_map_wire\([^;{}]+\);$',public,re.M)
+            exported=re.findall(r'^extern kern_return_t\s+vm_map_wire_external\([^;{}]+\) __exported;$',vm,re.M)
+            check(len(proto)==len(exported)==1 and
+                  proto[0].replace('vm_map_wire(','vm_map_wire_external(').split()==
+                  exported[0].replace(' __exported;',';').split(),'VM external argument identity')
+            source=folder/'PublicFramebuffer.cpp'
+            out=folder/'ExternalFramebuffer.cpp'
+            header=folder/'External.h'
+            body=source.read_text()
+            check(not out.exists() and not header.exists() and
+                  digest(source)=='5298a065c0a0627d218ce882f25017d967148ce05982e06362e9496ed0535a21' and
+                  body.count('vm_map_wire_kernel( IOPageableMapForAddress(')==1 and
+                  body.count('VM_PROT_READ | VM_PROT_WRITE, VM_KERN_MEMORY_IOKIT, FALSE );')==1,'VM comparison input')
+            # This is an Unsupported.exports entry in the selected release.
+            # Do not create an alias here or infer support in another release.
+            out.write_bytes(body.replace('vm_map_wire_kernel( IOPageableMapForAddress(',
+                      'vm_map_wire_external( IOPageableMapForAddress(').replace(
+                      'VM_PROT_READ | VM_PROT_WRITE, VM_KERN_MEMORY_IOKIT, FALSE );',
+                      'VM_PROT_READ | VM_PROT_WRITE, FALSE );').encode())
+            header.write_bytes(('extern "C" {\n'+exported[0].replace(' __exported;',';')+'\n}\n').encode())
+            return dict(source=digest(out),header=digest(header),rule=line,stable_api=False,
+                        parameters=5,accounting='vm_tag_bt',body=digest(source))
           def sdk_build(root,env,report):
             report.update(scope='Apple kernel SDK class layouts and public HID parser',kernel_linked=False,
                     kernel_executed=False,classes={},errors={},family=HID_REV)
@@ -1846,6 +1885,19 @@ jobs:
                     not any('IOFramebuffer' in s for s in lost),'Display integrity')
               port['partial']=dict(inputs=11,repeat=True,object=result,imports=len(after),added=sorted(after-before),
                               removed=sorted(before-after),lost=sorted(lost),definitions=len(defs))
+              other=port['external']=wiring_comparison(root/'xnu.tgz',compat)
+              name='PortableExternal'
+              val=compile_file(name,compat/'ExternalFramebuffer.cpp',frame_args+['-include',compat/'External.h'])
+              check(val is not None,'External entry compile')
+              obj=root/(name+'.o')
+              original=root/'PortableGraphics.o'
+              reqs=get(original,'-guj')
+              nxt=get(obj,'-guj')
+              check(reqs-nxt=={'_vm_map_wire_kernel'} and nxt-reqs=={'_vm_map_wire_external'} and
+                  get(obj,'-gUj')==get(original,'-gUj'),'Only the private call changes')
+              other.update(object=val[0],warnings=val[2],removed=sorted(reqs-nxt),added=sorted(nxt-reqs))
+              external_parts=[*retained,obj,root/'PortableStream.o']
+              check(len(external_parts)==11,'External display sources')
             target=root/'HistoricalInput'
             old_source=root/'EarlierInput.tgz'
             run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
@@ -1941,6 +1993,12 @@ jobs:
               if 'partial' in port:
                 desk['portable']=attach('PortableUI',root/'DesktopFamily.o',[root/'PortableGroup.o'],
                                         desk['partial']['inputs']+port['partial']['inputs'])
+                desk['external']=attach('ExternalUI',root/'DesktopFamily.o',external_parts,
+                            desk['partial']['inputs']+len(external_parts))
+                left,right=root/'PortableUI.o',root/'ExternalUI.o'
+                check(imports(left)-imports(right)=={'_vm_map_wire_kernel'} and
+                      imports(right)-imports(left)=={'_vm_map_wire_external'} and
+                      supplies(left)==supplies(right),'Equivalent full input and display definitions')
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
@@ -2139,7 +2197,8 @@ jobs:
             gfx=sdk['graphics']['portable']
             if 'partial' in gfx:
               for key,f,meta,count in [('Portable','PortableGroup',gfx['partial'],11),
-                              ('PortableUI','PortableUI',sdk['desktop']['portable'],83)]:
+                              ('PortableUI','PortableUI',sdk['desktop']['portable'],83),
+                              ('ExternalUI','ExternalUI',sdk['desktop']['external'],83)]:
                 obj=drivers/(f+'.o')
                 deps=names(obj,'-guj')
                 check(meta['inputs']==count and meta['repeat'] and mac_header(obj)==meta['object'] and
@@ -2152,7 +2211,7 @@ jobs:
               row=result['groups'][key]=dict(initial=manifest,inputs=1087+count,repeat=True)
               row.update(historical_imports(raw,req,before,defined,mandatory))
               aliases=public_aliases(rows,before-raw,defined,True)
-              if key in ('Desktop','Screen','Portable','PortableUI'):
+              if key in ('Desktop','Screen','Portable','PortableUI','ExternalUI'):
                 row['tasks']=task_aliases(tasks,before-raw,defined)
                 aliases.update(row['tasks'])
               check(not aliases.keys()&mandatory,'Historical selection')
@@ -2170,6 +2229,96 @@ jobs:
                set(result['groups']['Input']['exports']['extra'])|set(result['groups']['Display']['exports']['extra'])
             )
             check(result['consistent'],'Unexpected pair imports')
+          STRICT_RULE='ec17f3f22d8c5393a5f8a9b410606175644f4addfb6bb51268c210206cc71a83'
+          STRICT_INPUT={'Control':'','Negative':'','Desktop':'DesktopFamily','Screen':'DesktopScreen','PortableUI':'PortableUI','ExternalUI':'ExternalUI'}
+          STRICT_UNKNOWN='_public_missing_link_control_42'
+          def strict_rule(original,folder):
+            check(hashlib.sha256(original).hexdigest()==STRICT_RULE,'Unrecognized kernel link recipe')
+            check(re.fullmatch(r'/[A-Za-z0-9_./-]+',folder) and '..' not in folder.split('/'),'Reference folder')
+            before='$(LD) $(LDFLAGS_KERNEL) $(LDFLAGS_KERNEL_ONLY) -filelist link.filelist $(filter %.o,$+)'
+            after='$(LD_KERNEL_LIBS) $(LD_KERNEL_ARCHIVES)'
+            reference='\t$(_v)'+before+' -o $@ '+after+'\n'
+            recipe=original.decode('utf-8')
+            check(recipe.count(reference)==1,'Ambiguous final link recipe')
+            steps=[]
+            for f in ('all-alias.exp','all-kpi.exp','symbolsets.plist','link.filelist'):
+              arg=('$(TARGET)/' if f!='link.filelist' else '')+f
+              steps.append('\t@cp "'+arg+'" "'+folder+'/'+f+'"\n')
+            for name,source in STRICT_INPUT.items():
+              out=folder+'/Link'+name
+              extra=' "'+folder+'/DriverObjects/'+source+'.o"' if source else ''
+              if name=='Negative':extra=' -Wl,-u,'+STRICT_UNKNOWN
+              line=before+extra+' -o "'+out+'.probe" '+after
+              steps.append('\t@if '+line+' > "'+out+'.log" 2>&1; then status=0; else status=$$?; fi; '+
+                    'printf "%s\\n" "$$status" > "'+out+'.status"\n')
+            insert=''.join(steps)
+            modified=recipe.replace(reference,insert+reference)
+            check(modified.count(insert)==1 and modified.count(reference)==1 and modified.replace(insert,'')==recipe,
+                  'Primary recipe changed')
+            return modified.encode('utf-8')
+          def install_strict_rule(src,root):
+            path=src/'makedefs/MakeInc.kernel'
+            for f in STRICT_INPUT.values():
+              if f:check((root/'DriverObjects'/(f+'.o')).is_file(),'Missing full driver comparison')
+            path.write_bytes(strict_rule(path.read_bytes(),str(root)))
+          def strict_diagnostics(lines):
+            need=set()
+            other=[]
+            for text in lines:
+              symbol=missing_symbol(text)
+              if symbol:need.add(symbol)
+              elif re.search(r'^(?:ld: (?!symbol\(s\) not found|warning:)|clang(?:\+\+)?: error: (?!linker command failed)|duplicate symbol|Undefined symbol:)',text.strip()):
+                other.append(text[:240])
+            return sorted(need),sorted(set(other))[:10]
+          def compare_strict(root,drivers,report,env):
+            baseline=set(report['link_missing'])
+            check(baseline and report['make_exit'] and not report.get('timeout'),'Need original final-link diagnostics')
+            old=report['earlier']['groups']
+            audit=report['strict']=dict(primary_unchanged=True,recipe=STRICT_RULE,device_tested=False,files={},groups={})
+            for f in ('all-alias.exp','all-kpi.exp','symbolsets.plist','link.filelist'):
+              path=root/f
+              check(path.is_file(),'Incomplete strict inputs')
+              audit['files'][f]=dict(bytes=path.stat().st_size,sha256=digest(path))
+            lines=(root/'all-alias.exp').read_text().splitlines()
+            aliases={tuple(s.split()[:2]) for s in lines if len(s.split())>=2}
+            used=old['Desktop']['exports']['aliases']
+            audit['aliases']={k:(v,k) in aliases for k,v in sorted(used.items())}
+            audit['external_rule']=('_vm_map_wire_external','_vm_map_wire') in aliases
+            primary=[Path(s) for s in (root/'inputs.list').read_text().splitlines() if s.endswith('/vm_map.o')]
+            check(len(primary)==1,'Exact map input')
+            audit['wire_names']={}
+            for tag,source in [('Partial',root/'combined.o'),('Original',primary[0])]:
+              data=execute(['xcrun','--sdk','macosx','nm','-m',source],root,env,240)
+              audit['wire_names'][tag]=[s.strip()[-145:] for s in data.splitlines()
+                  if re.search(r'\b_vm_map_wire(?:_kernel|_external)?$',s.strip())]
+            audit['filelist_rows']=len((root/'link.filelist').read_text().strip().splitlines())
+            for name,source in STRICT_INPUT.items():
+              stem='Link'+name
+              path=root/(stem+'.log')
+              status=int((root/(stem+'.status')).read_text().strip())
+              blob=path.read_text(errors='replace').replace(str(root),'<build>').splitlines()
+              needs,errors=strict_diagnostics(blob)
+              output=root/(stem+'.probe')
+              row=audit['groups'][name]=dict(exit=status,missing=needs,extra=sorted(set(needs)-baseline),
+                 removed=sorted(baseline-set(needs)),other=errors,executable=output.is_file(),
+                 negative=name=='Negative',driver_count=0)
+              if source:
+                obj=drivers/(source+'.o')
+                key={'Desktop':'partial','Screen':'graphics','PortableUI':'portable','ExternalUI':'external'}[name]
+                m=report['sdk']['desktop'][key]
+                check(mac_header(obj)==m['object'],'Strict driver input changed')
+                row.update(driver_count=m['inputs'],driver_sha256=digest(obj),partial_extra=old[name]['exports']['extra'])
+              if errors or not needs:
+                for text in blob[-9:]:print('strict',name,text[-240:],flush=True)
+            groups=audit['groups']
+            audit['primary_repeated']=groups['Control']['missing']==sorted(baseline) and groups['Control']['exit']!=0
+            audit['detects_new_import']=groups['Negative']['extra']==[STRICT_UNKNOWN] and groups['Negative']['exit']!=0
+            audit['negative_graphics']=bool(set(groups['Screen']['extra']) & set(groups['Screen']['partial_extra']))
+            audit['same_imports']={k:bool(v['exit'] and set(v['missing'])==baseline and not v['other'] and not v['executable'])
+                                   for k,v in groups.items() if v['driver_count']}
+            check(audit['primary_repeated'] and audit['detects_new_import'] and all(
+                q['exit']!=0 and not q['executable'] and not q['removed'] for q in groups.values()),
+                'Strict final comparison inconsistent')
           def run_both(root,env,report):
             drivers=root/'DriverObjects'
             drivers.mkdir()
@@ -2188,6 +2337,7 @@ jobs:
                 apply_exports(root,env,report)
                 check(report['exports']['complete'],'SDK public export link incomplete')
                 released_groups(root,drivers,env,report)
+                compare_strict(root,drivers,report,env)
             check(not report.get('sdk_failure'),'Unresolved interfaces')
           def main():
             summary = Path(os.environ['GITHUB_STEP_SUMMARY'])
