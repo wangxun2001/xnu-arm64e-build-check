@@ -1898,6 +1898,26 @@ jobs:
               other.update(object=val[0],warnings=val[2],removed=sorted(reqs-nxt),added=sorted(nxt-reqs))
               external_parts=[*retained,obj,root/'PortableStream.o']
               check(len(external_parts)==11,'External display sources')
+              # Change one translation unit's private decoder spelling at compile
+              # time. Do not provide a global replacement for the system codec.
+              fb=oldSet/'IOFramebuffer.cpp'
+              original=root/'DisplayHistoryIOFramebuffer.o'
+              check(digest(fb)==graphics['arm_display']['sha256'] and
+                    fb.read_text().count('lzvn_decode(')==2 and
+                    'extern "C" size_t lzvn_decode(void * __restrict dst, size_t dst_size, const void * __restrict src, size_t src_size);' in fb.read_text(),
+                    'Display decoder signature')
+              key='MinimalFramebuffer'
+              mini=compile_file(key,fb,frame_args+['-Dlzvn_decode=public_display_expand'])
+              check(mini is not None,'Unmodified graphics file')
+              rawfb=root/(key+'.o')
+              before=get(original,'-guj')
+              after=get(rawfb,'-guj')
+              check(before-after=={'_lzvn_decode'} and after-before=={'_public_display_expand'} and
+                    get(original,'-gUj')==get(rawfb,'-gUj') and
+                    {'_vm_map_wire','__ZN11IOPCIDevice9metaClassE'}<=after,'Only the decoder changes')
+              port['minimal']=dict(object=mini[0],source=digest(fb),warnings=mini[2],definitions=len(get(rawfb,'-gUj')),
+                                   removed=sorted(before-after),added=sorted(after-before),untouched=True)
+              minimal_parts=[*retained,rawfb,root/'PortableStream.o']
             target=root/'HistoricalInput'
             old_source=root/'EarlierInput.tgz'
             run(['curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15',
@@ -1915,6 +1935,7 @@ jobs:
                 if f.stem=='IOHIDEventDriver':opts+=['-include',target/'Enabled.h']
               else:opts+=['-std=gnu11']
               item=legacy['files'][f.stem]=dict(source=digest(f),compiled=False)
+              if f.stem=='IOHIDDevice':device_args=list(opts)
               result=compile_file(key,f,opts)
               if not result:continue
               obj=root/(key+'.o')
@@ -1999,6 +2020,39 @@ jobs:
                 check(imports(left)-imports(right)=={'_vm_map_wire_kernel'} and
                       imports(right)-imports(left)=={'_vm_map_wire_external'} and
                       supplies(left)==supplies(right),'Equivalent full input and display definitions')
+              desk['minimal']=attach('MinimalUI',root/'DesktopFamily.o',minimal_parts,
+                                     desk['partial']['inputs']+len(minimal_parts))
+              check(len(compiled)==55 and len(extras)==17 and len(minimal_parts)==11,
+                    'Raw public sources incomplete')
+              desk['separate']={}
+              for raw,units in [('UnpackedUI',minimal_parts),('UnpackedExternal',external_parts),
+                                ('UnpackedNoStream',minimal_parts[:-1])]:
+                pieces=[*compiled,*extras,*units]
+                spec=write_individual(root,raw,pieces)
+                desk['separate'][raw]=spec
+              # Compare classes as seen by each provider with the SDK declarations
+              # using the same subclass, target, compiler and dump format.
+              desk['providers']={}
+              for name,hdr,base,flags0 in [('IOHIDDevice','IOKit/hid/IOHIDDevice.h',target,device_args),
+                                       ('IOFramebuffer','IOKit/graphics/IOFramebuffer.h',oldSet,frame_args)]:
+                f=base/hdr
+                label='DesktopProbe'+name
+                src=root/(label+'.cpp')
+                data=desk['providers'][name]=dict(compiled=False,public_header=f.is_file())
+                if not f.is_file():continue
+                spelling=sdk_class(name,hdr).replace('<'+hdr+'>','"'+str(f)+'"')
+                src.write_text(spelling)
+                val=compile_file(label,src,flags0+['-Xclang','-fdump-vtable-layouts','-Xclang','-fdump-record-layouts'])
+                if not val:continue
+                data.update(compiled=True,object=val[0],source=digest(f),warnings=val[2])
+                try:
+                  fact=class_facts(val[1],name)
+                  use=report['classes'][name]
+                  data['provider']={k:fact[k] for k in ('size','alignment','marker','slots','reserved','declared')}
+                  data['same']={k:fact[k]==use[k] for k in data['provider']}
+                  data['methods']=method_comparison(declarations[name],val[1],name)
+                except RuntimeError as err:
+                  data['diagnostic']=str(err)[:100]
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
@@ -2198,7 +2252,8 @@ jobs:
             if 'partial' in gfx:
               for key,f,meta,count in [('Portable','PortableGroup',gfx['partial'],11),
                               ('PortableUI','PortableUI',sdk['desktop']['portable'],83),
-                              ('ExternalUI','ExternalUI',sdk['desktop']['external'],83)]:
+                              ('ExternalUI','ExternalUI',sdk['desktop']['external'],83),
+                    ('MinimalUI','MinimalUI',sdk['desktop']['minimal'],83)]:
                 obj=drivers/(f+'.o')
                 deps=names(obj,'-guj')
                 check(meta['inputs']==count and meta['repeat'] and mac_header(obj)==meta['object'] and
@@ -2211,7 +2266,7 @@ jobs:
               row=result['groups'][key]=dict(initial=manifest,inputs=1087+count,repeat=True)
               row.update(historical_imports(raw,req,before,defined,mandatory))
               aliases=public_aliases(rows,before-raw,defined,True)
-              if key in ('Desktop','Screen','Portable','PortableUI','ExternalUI'):
+              if key in ('Desktop','Screen','Portable','PortableUI','ExternalUI','MinimalUI'):
                 row['tasks']=task_aliases(tasks,before-raw,defined)
                 aliases.update(row['tasks'])
               check(not aliases.keys()&mandatory,'Historical selection')
@@ -2231,6 +2286,46 @@ jobs:
             check(result['consistent'],'Unexpected pair imports')
           STRICT_RULE='ec17f3f22d8c5393a5f8a9b410606175644f4addfb6bb51268c210206cc71a83'
           STRICT_INPUT={'Control':'','Negative':'','Desktop':'DesktopFamily','Screen':'DesktopScreen','PortableUI':'PortableUI','ExternalUI':'ExternalUI'}
+          RAW_SOURCE={'UnpackedUI':83,'UnpackedExternal':83,'UnpackedNoStream':82}
+          STRICT_INPUT.update({'MinimalUI':'MinimalUI',**{k:'' for k in RAW_SOURCE}})
+          def write_individual(root,name,pieces):
+            check(name in RAW_SOURCE and len(set(pieces))==len(pieces)==RAW_SOURCE[name],'Public input count')
+            paths=[]
+            hashes=[]
+            for x in pieces:
+              check(x.parent==root and re.fullmatch(r'[A-Za-z0-9_]+\.o',x.name) and
+                    x.is_file() and not x.is_symlink() and x.resolve().parent==root.resolve(),'Object name')
+              check(mac_header(x)['subtype']=='0xc0000002','Object subtype')
+              paths.append(x.name)
+              hashes.append(digest(x))
+            check(('PortableStream.o' in paths)==(name!='UnpackedNoStream') and
+                  ('MinimalFramebuffer.o' in paths)==(name!='UnpackedExternal') and
+                  ('PortableExternal.o' in paths)==(name=='UnpackedExternal'),'Graphic units')
+            check(not set(paths)&{'HistoricalInput.o','DesktopFamily.o','DisplayHistory.o','PortableGroup.o','MinimalUI.o',
+                  'DesktopScreen.o','ExternalUI.o','PortableUI.o'},'Prelinked driver')
+            lst=root/(name+'.list')
+            content=''.join(str(x)+'\n' for x in pieces)
+            if lst.exists():
+              check(not lst.is_symlink() and lst.read_text()==content,'Changed object list')
+            else:lst.write_text(content)
+            stable=lambda items:hashlib.sha256(('\n'.join(items)+'\n').encode()).hexdigest()
+            return dict(inputs=len(paths),separate=True,order=stable(paths),members=stable(hashes),roles=paths[-2:])
+          def method_comparison(a,b,name):
+            def slots(text):
+              match=re.search("(?m)^Vtable for 'FrameworkCheck' "+r"\((\d+) entries\)\.\n(.*?)(?:\n\n|\Z)",text,re.S)
+              check(match,'Public class definition')
+              return {int(k):s for k,s in re.findall(r'^\s*(\d+) \| (.+)$',match[2],re.M)}
+            left,right=slots(a),slots(b)
+            methods=['start','stop','getWorkLoop','free','newProductString','newReportDescriptor','setReport',
+                     'getReport','handleReport','handleReportWithTime'] if name=='IOHIDDevice' else [
+                     'start','stop','getWorkLoop','enableController','getPixelInformation','getApertureRange',
+                     'getDisplayModes','getInformationForDisplayMode','setDisplayMode','getCurrentDisplayMode']
+            results={}
+            for m in methods:
+              select=lambda t:[k for k,d in t.items() if '::'+m+'(' in d]
+              x,y=select(left),select(right)
+              results[m]=dict(sdk=x,provider=y,equal=bool(x) and x==y and all(left[k]==right[k] for k in x))
+            return results
           STRICT_UNKNOWN='_public_missing_link_control_42'
           def strict_rule(original,folder):
             check(hashlib.sha256(original).hexdigest()==STRICT_RULE,'Unrecognized kernel link recipe')
@@ -2248,6 +2343,7 @@ jobs:
               out=folder+'/Link'+name
               extra=' "'+folder+'/DriverObjects/'+source+'.o"' if source else ''
               if name=='Negative':extra=' -Wl,-u,'+STRICT_UNKNOWN
+              if name in RAW_SOURCE:extra=' -filelist "'+folder+'/DriverObjects/'+name+'.list"'
               line=before+extra+' -o "'+out+'.probe" '+after
               steps.append('\t@if '+line+' > "'+out+'.log" 2>&1; then status=0; else status=$$?; fi; '+
                     'printf "%s\\n" "$$status" > "'+out+'.status"\n')
@@ -2260,6 +2356,8 @@ jobs:
             path=src/'makedefs/MakeInc.kernel'
             for f in STRICT_INPUT.values():
               if f:check((root/'DriverObjects'/(f+'.o')).is_file(),'Missing full driver comparison')
+            for name in RAW_SOURCE:
+              check((root/'DriverObjects'/(name+'.list')).is_file(),'Missing individual files')
             path.write_bytes(strict_rule(path.read_bytes(),str(root)))
           def strict_diagnostics(lines):
             need=set()
@@ -2304,16 +2402,29 @@ jobs:
                  negative=name=='Negative',driver_count=0)
               if source:
                 obj=drivers/(source+'.o')
-                key={'Desktop':'partial','Screen':'graphics','PortableUI':'portable','ExternalUI':'external'}[name]
+                key={'Desktop':'partial','Screen':'graphics','PortableUI':'portable','ExternalUI':'external','MinimalUI':'minimal'}[name]
                 m=report['sdk']['desktop'][key]
                 check(mac_header(obj)==m['object'],'Strict driver input changed')
                 row.update(driver_count=m['inputs'],driver_sha256=digest(obj),partial_extra=old[name]['exports']['extra'])
+              if name in RAW_SOURCE:
+                files=[Path(s) for s in (drivers/(name+'.list')).read_text().splitlines()]
+                orig=report['sdk']['desktop']['separate'][name]
+                check(write_individual(drivers,name,files)==orig,'Individual inputs changed')
+                row.update(driver_count=orig['inputs'],members=orig['members'],separate=True)
               if errors or not needs:
                 for text in blob[-9:]:print('strict',name,text[-240:],flush=True)
             groups=audit['groups']
             audit['primary_repeated']=groups['Control']['missing']==sorted(baseline) and groups['Control']['exit']!=0
             audit['detects_new_import']=groups['Negative']['extra']==[STRICT_UNKNOWN] and groups['Negative']['exit']!=0
             audit['negative_graphics']=bool(set(groups['Screen']['extra']) & set(groups['Screen']['partial_extra']))
+            audit['negative_stream']=groups['UnpackedNoStream']['extra']==['_public_display_expand']
+            audit['separate_matches']=all(groups[name]['missing']==groups[base]['missing'] and
+                not groups[name]['other'] for name,base in [('UnpackedUI','MinimalUI'),('UnpackedExternal','ExternalUI')])
+            audit['pci_visibility']={}
+            for label in ('DesktopScreen','MinimalUI','ExternalUI'):
+              nm=execute(['xcrun','--sdk','macosx','nm','-m',drivers/(label+'.o')],root,env,240)
+              audit['pci_visibility'][label]=[l.strip()[-153:] for l in nm.splitlines()
+                  if l.strip().endswith(('__ZN11IOPCIDevice9metaClassE','_vm_map_wire','_lzvn_decode'))]
             audit['same_imports']={k:bool(v['exit'] and set(v['missing'])==baseline and not v['other'] and not v['executable'])
                                    for k,v in groups.items() if v['driver_count']}
             check(audit['primary_repeated'] and audit['detects_new_import'] and all(
