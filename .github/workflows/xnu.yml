@@ -1596,6 +1596,7 @@ jobs:
               else:
                 opts+=['-idirafter',work/'GTrace/Kernel','-idirafter',base/'IOKit/graphics/tl']
               if f.stem=='IOHIDEventServiceUserClient':opts+=['-include',root/'TaskPrototype.h']
+              if f.stem=='IOHIDDevice':latest_hid=list(opts)
               result=compile_file(key,f,opts)
               row=report['providers'][f.stem]=dict(source=original,compiled=False)
               if result:
@@ -1803,6 +1804,7 @@ jobs:
                 if old and '-DKERNEL_PRIVATE=1' not in opts:opts+=['-DKERNEL_PRIVATE=1']
                 if src.stem=='IOFramebuffer':opts+=['-include',keys/'GraphicsMethods.h']
                 if old and src.stem=='IOFramebuffer':frame_args=list(opts)
+                if group=='DisplayHeaders' and src.stem=='IOFramebuffer':latest_frame=list(opts)
                 output=compile_file(key,src,opts)
                 if not output:continue
                 obj=root/(key+'.o')
@@ -2054,6 +2056,62 @@ jobs:
                   data['delta']=declaration_delta(declarations[name],val[1],name)
                 except RuntimeError as err:
                   data['diagnostic']=str(err)[:100]
+            # Compare three released providers to the SDK and the original controls.
+            # No hardware, calls at runtime, platform modifications or installed packages.
+            class_rows=desk['release_probes']={}
+            hidroot=work/'IOHIDFamily'
+            historical=[*cxx,'-DKERNEL_PRIVATE=1','-I',root/'earlier','-I',root/'internal','-I',subset,
+                 '-I',subset/'IOKit/hid','-I',subset/'IOKit/hidsystem','-I',subset/'system','-idirafter',root/'more',
+                 '-I',root/'clocks','-include',root/'clocks/libkern/OSBase.h','-include',root/'history/AppleHIDUsageTables.h']
+            for tag,name,folder,opt in [('SDKInput','IOHIDDevice',kh,cxx),
+                                  ('Input870','IOHIDDevice',target,device_args),
+                                  ('Input1915','IOHIDDevice',subset,historical),
+                                  ('Input2238','IOHIDDevice',hidroot,[*latest_hid,'-I',hidroot,'-I',hidroot/'IOKit/hid']),
+                                  ('SDKDisplay','IOFramebuffer',kh,cxx),
+                                  ('Display517','IOFramebuffer',oldSet,frame_args),
+                                  ('Display600','IOFramebuffer',gfxDir/'IOGraphicsFamily',latest_frame)]:
+              hidclass=name=='IOHIDDevice'
+              hdr='IOKit/'+('hid/' if hidclass else 'graphics/')+name+'.h'
+              header=folder/hdr
+              label='DesktopClass'+tag
+              probe=class_rows[tag]=dict(compiled=False,header_present=header.is_file(),called=False)
+              if not header.is_file():continue
+              probe.update(header=digest(header),klass=name)
+              text=sdk_class(name,hdr).replace('<'+hdr+'>','"'+str(header)+'"')
+              src=root/(label+'.cpp')
+              dep=root/(label+'.d')
+              src.write_text(text)
+              val=compile_file(label,src,[*opt,'-Xclang','-fdump-vtable-layouts','-Xclang','-fdump-record-layouts',
+                                          '-MD','-MF',dep])
+              if not val:continue
+              seen=header_evidence(dep.read_text(),header,name)
+              check(seen['chosen'],'Selected public class not included')
+              probe.update(compiled=True,object=val[0],warnings=val[2],dependencies=seen)
+              fact=class_facts(val[1],name)
+              probe['facts']={k:v for k,v in fact.items() if k not in ('method_groups','inherited')}
+              probe['same']={k:report['classes'][name][k]==v for k,v in probe['facts'].items()}
+              probe['delta']=declaration_delta(declarations[name],val[1],name)
+              probe['methods']=method_comparison(declarations[name],val[1],name)
+              use='DesktopCaller'+tag
+              path=root/(use+'.cpp')
+              path.write_text('#include "'+str(header)+'"\nextern "C" {\n'+'\n'.join(public_calls(name).values())+'\n}\n')
+              obj=compile_file(use,path,[*opt,'-MD','-MF',dep])
+              if not obj:continue
+              proof=header_evidence(dep.read_text(),header,name)
+              check(proof==seen,'Caller and probe header selection differed')
+              probe['caller']=dict(object=obj[0],warnings=obj[2],repeated=True,executed=False)
+              observations=[]
+              for repeat in range(2):
+                trial=subprocess.run([*flags,*opt,'-O0','-emit-llvm','-S',path,'-o','-'],cwd=root,env=env,
+                                     capture_output=True,text=True,timeout=120)
+                if trial.returncode:
+                  probe['ir_error']=trial.returncode
+                  break
+                observations.append(public_indices(trial.stdout,val[1],name))
+              if len(observations)==2:
+                check(observations[0]==observations[1],'Different method selections')
+                probe['caller'].update(operations=observations[0],ir_repeated=True)
+            check(len(class_rows)==7,'Incomplete header selection')
             check(len(cpp)==19 and len(built)==len(cpp),'Unresolved public provider checks')
             check(not report['errors'] and len(report['classes'])==3 and 'partial' in report,'Unresolved public SDK checks')
           def symbol_comparison(initial,extra,after):
@@ -2311,6 +2369,50 @@ jobs:
             else:lst.write_text(content)
             stable=lambda items:hashlib.sha256(('\n'.join(items)+'\n').encode()).hexdigest()
             return dict(inputs=len(paths),separate=True,order=stable(paths),members=stable(hashes),roles=paths[-2:])
+          def public_calls(klass):
+            check(klass in ('IOHIDDevice','IOFramebuffer'),'Class selection')
+            if klass=='IOHIDDevice':
+              return {name:('IOReturn call_'+name+'(IOHIDDevice *d,IOMemoryDescriptor *m,IOHIDReportType t,IOOptionBits flags)'
+                  +'{return d->'+name+'(m,t,flags);}') for name in ['getReport','setReport','handleReport']}
+            return {'getDisplayModeCount':'IOItemCount call_getDisplayModeCount(IOFramebuffer *d){return d->getDisplayModeCount();}',
+                    'getCurrentDisplayMode':'IOReturn call_getCurrentDisplayMode(IOFramebuffer *d,IODisplayModeID *m,IOIndex *i){return d->getCurrentDisplayMode(m,i);}',
+                    'getApertureRange':'IODeviceMemory *call_getApertureRange(IOFramebuffer *d,IOPixelAperture a){return d->getApertureRange(a);}'}
+          def public_indices(text,layout,klass):
+            block=re.search("(?m)^Vtable for 'FrameworkCheck' "+r"\((\d+) entries\)\.\n(.*?)(?:\n\n|\Z)",layout,re.S)
+            check(block,'Class reference')
+            methods={int(k):s for k,s in re.findall(r'^\s*(\d+) \| (.+)$',block[2],re.M)}
+            check(sorted(methods)==list(range(int(block[1]))),'Invalid class extent')
+            calls={}
+            for name in public_calls(klass):
+              match=re.search(r'^define\s+[^\n]*@call_'+name+r'\(.*?^\}',text,re.M|re.S)
+              check(match,'Missing compiled method use')
+              # Kernel-targeting Clang versions express vtable offsets in
+              # either pointer slots or bytes. Require a dereference used by
+              # this indirect call, not just an unrelated address calculation.
+              shape=r'(%[\w.$-]+) = getelementptr(?: inbounds)?(?: nuw)? (ptr|i8), ptr [^,\n]+, i(?:32|64) (\d+)'
+              offsets=re.findall(shape,match[0])
+              indices=[]
+              for location,unit,value in offsets:
+                readers=re.findall(r'(%[\w.$-]+) = load ptr, ptr '+re.escape(location)+r'(?:,|\s)',match[0])
+                if len(readers)!=1:continue
+                if not re.search(r'\bcall [^\n]*?'+re.escape(readers[0])+r'\(',match[0]):continue
+                step=8 if unit=='i8' else 1
+                if int(value)%step:continue
+                indices.append(int(value)//step)
+              slots=[i for i,t in methods.items() if '::'+name+'(' in t]
+              # Verify the address point as well as the method name. Keep any
+              # unsupported IR shape visible as an unconfirmed measurement.
+              mapped=[x+2 for x in indices if x+2 in slots]
+              calls[name]=dict(indices=indices,slots=slots,mapped=mapped,
+                           offsets=[[u,int(x)] for _,u,x in offsets],verified=len(offsets)==len(indices)==len(mapped)==1 and len(slots)>0)
+            return calls
+          def header_evidence(dep,chosen,family):
+            paths=dep.replace('\\\n',' ').split()[1:]
+            ends='/'+family+'.h'
+            relevant=[Path(q) for q in paths if q.endswith(ends)]
+            return dict(chosen=any(f.resolve()==chosen.resolve() for f in relevant),headers=len(relevant),
+                        driverkit=sum('HIDDriverKit' in f.parts for f in relevant),
+                        family_count=sum('IOKit' in f.parts for f in relevant))
           def declaration_delta(sdk_text,provider_text,name):
             # Only public method labels, slot positions, and equality flags are recorded.
             # A matching method number alone does not imply compatible return or argument types.
@@ -2464,6 +2566,9 @@ jobs:
             audit['detects_new_import']=groups['Negative']['extra']==[STRICT_UNKNOWN] and groups['Negative']['exit']!=0
             audit['negative_graphics']=bool(set(groups['Screen']['extra']) & set(groups['Screen']['partial_extra']))
             audit['negative_stream']=groups['UnpackedNoStream']['extra']==['_public_display_expand']
+            audit['stream_difference']=(set(groups['UnpackedNoStream']['missing'])==
+               set(groups['UnpackedUI']['missing'])|{'_public_display_expand'}
+               and '_public_display_expand' not in groups['UnpackedUI']['missing'])
             audit['separate_matches']=all(groups[name]['missing']==groups[base]['missing'] and
                 not groups[name]['other'] for name,base in [('UnpackedUI','MinimalUI'),('UnpackedExternal','ExternalUI')])
             audit['forced']={name:dict(requested=sym,detected=sym in groups[name]['extra']) for name,sym in FORCED_PUBLIC.items()}
